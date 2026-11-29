@@ -19,7 +19,7 @@ It is built on [Paperclip](https://github.com/paperclipai/paperclip) (agents, ta
 - **CAD Designer (Charles):** describe a dimensioned hobbyist part and iterate in its chat. Local build123d generates numbered GLB previews, STEP/STL downloads, editable Python source and validation reports. The board previews models with rotation/zoom and saves PNG images. No repository is needed. Host setup: [`scripts/cad/README.md`](scripts/cad/README.md).
 - **Board:** a keyboard-driven task board for your laptop and phone (paired devices only), with the crew, their memory and usage stats a click away.
 
-All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-84) explains every deviation from it.
+All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-85) explains every deviation from it.
 
 ```text
 host (Linux, systemd user services)
@@ -146,6 +146,8 @@ This is the recommended setup: Pennyworth on a server of your own, running aroun
 
 7. **Use it from your laptop and phone.** Open `https://pennyworth.<tailnet>.ts.net` with Tailscale on. To pair each device, click **Phone** on the forwarded board (step 6). If your laptop's DNS doesn't resolve tailnet names (Cloudflare WARP, for one), add the server's tailnet address and that name to `/etc/hosts`. If you record meetings on your laptop, sync its transcripts folder to the server's, for example with Syncthing over the tailnet.
 
+8. **Updates (optional).** With `systemctl --user enable --now pennyworth-deploy.timer`, the server deploys from `origin/master` by itself. Every 5 minutes it checks for a new commit that GitHub verified and that passed CI. It deploys once no coding job would be cut short, then runs the healthcheck and the security checks. On a new failure it rolls back and files a task for you. Leave it off to deploy by hand with `scripts/server/deploy.sh`. It runs whatever lands on `master`, so protect the branch (PRs only, `ci` required).
+
 ## Setup
 
 On a server, finish [Deploying on a server](#deploying-on-a-server) steps 1 to 4 first, and run what follows there, as your account.
@@ -229,6 +231,7 @@ Then drop a transcript into your transcripts folder, or have a Meet call that pr
 | Health | `scripts/healthcheck.sh` |
 | Security checks | `scripts/verify-security.sh` (containers, ports, egress, and a secret scan of the repo); `--static` for the repository checks alone, as CI runs it |
 | CI | Every PR and push to `master` runs each service's tests and typecheck and the repository checks (`.github/workflows/ci.yml`); `master` takes PRs only, once `ci` passes. A PR touching a file in `.github/guardrails.txt` (what limits agents) is labelled `guardrails` |
+| Deploy (server) | `scripts/server/deploy.sh`, or `pennyworth-deploy.timer` every 5 minutes: the newest `master` that passed CI, rolled back on a new failure; `journalctl --user -u pennyworth-deploy` |
 | Backup / restore | Hourly encrypted snapshots off the machine (see [Backups](#backups)); `scripts/backup.sh` for a local archive; `scripts/restore.sh --snapshot [ID]` or `<archive>` (refuses while running) |
 | Re-apply Paperclip config | `node scripts/paperclip-setup.mjs` |
 | Run the meeting scan now | `scripts/trigger-meeting-scan.sh` |

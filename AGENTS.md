@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-84) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-85) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -158,6 +158,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 ### The server (D-84)
 
+- **The server deploys itself from `master` (D-85).** `pennyworth-deploy.timer` runs `scripts/server/deploy.sh` every 5 minutes: a verified, CI-green fast-forward only, waiting for coding jobs to finish, rolled back on a new healthcheck failure. Never edit the live checkout on the server: a local edit stops every deploy until it's gone. Changes go through a PR. A change that needs a person (new config keys, `provision-ubuntu.sh`) becomes a task.
 - **Pennyworth runs on `pennyworth`, not the laptop.** The commands above run there, as taylan over the tailnet (`ssh taylan@pennyworth`). The laptop is a client like the phone: the board is `https://pennyworth.taila10490.ts.net`, and nothing listens on its loopback; for the board's loopback-only actions (pairing, Connect), open `ssh -N -L 3120:127.0.0.1:3120 taylan@pennyworth`. Runbook: `docs/deployment/server.md`.
 - **Never run Pennyworth on two machines at once.** Two runners race on one Paperclip, and Atlassian's rotating refresh tokens break the other install's sign-in. The laptop's units (`nixos/home/pennyworth.nix`) go when the server's (`provision-ubuntu.sh units`) are enabled.
 - **`/home` is locked after every reboot** and nothing runs until `pennyworth-unlock`. Docker and taylan's user manager require the mount, so a stack never starts on an empty home. Don't add a key file or a crypttab entry: a crypttab entry made boot wait forever for a passphrase.

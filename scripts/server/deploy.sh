@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Deploy what's new on origin/master to this server (D-85). Run as the Pennyworth user from its
+# timer every 5 minutes (pennyworth-deploy.timer), or by hand; nothing pushes to the server.
+#
+# A commit deploys only when:
+#   - it's a fast-forward of what runs here, and the checkout has no local edits
+#   - GitHub shows it signed and verified (PR merges are signed by GitHub)
+#   - the `ci` check passed on it
+#   - it isn't a commit that was rolled back before
+#   - no coding job is running, if the runner has to restart
+#
+# Then: fast-forward, install the host's packages if their lockfiles changed, rebuild and recreate
+# the containers whose images or config changed (docker compose up --build), re-apply Paperclip's
+# config if it changed, restart the runner if its code changed, and check. If the healthcheck shows
+# a failure that wasn't there before, or the security checks fail, it rolls back to the previous
+# commit, the same way, and files a task for the user. Anything that needs a person (new config
+# keys, a change to the server's setup script) also becomes a task.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$repo"
+state="${PENNYWORTH_DEPLOY_STATE:-$HOME/.local/state/pennyworth-deploy}"
+runner_db="${PENNYWORTH_RUNNER_STATE_DIR:-$HOME/.local/state/pennyworth-runner}/state.sqlite"
+mkdir -p "$state"
+exec 9> "$state/lock"
+flock -n 9 || { echo "another deploy is running"; exit 0; }
+
+log() { printf '%s %s\n' "$(date -Is)" "$*"; }
+task() { # title, details: a task for the user, through Paperclip as on the board
+  node scripts/todo.mjs add "$1" -p high -n "$2" >/dev/null 2>&1 || log "could not file a task: $1"
+}
+slug="$(git remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')"
+
+git fetch -q origin master
+current="$(git rev-parse HEAD)"
+target="$(git rev-parse origin/master)"
+[ "$current" != "$target" ] || exit 0
+short="${target:0:7}"
+
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  log "not deploying $short: the checkout has local edits"; exit 0
+fi
+git merge-base --is-ancestor HEAD origin/master || { log "not deploying $short: not a fast-forward of ${current:0:7}"; exit 0; }
+grep -qxF "$target" "$state/rolled-back" 2>/dev/null && exit 0   # already tried and rolled back; wait for a newer commit
+
+verified="$(gh api "repos/$slug/commits/$target" --jq '.commit.verification.verified' 2>/dev/null || echo error)"
+[ "$verified" = true ] || { log "not deploying $short: its signature isn't verified by GitHub ($verified)"; exit 0; }
+ci="$(gh api "repos/$slug/commits/$target/check-runs?check_name=ci" --jq '[.check_runs[] | .conclusion // .status] | first // "none"' 2>/dev/null || echo error)"
+[ "$ci" = success ] || { log "waiting for $short: ci is $ci"; exit 0; }
+
+changed="$(git diff --name-only "$current" "$target")"
+touches() { grep -qE "$1" <<< "$changed"; }
+runner_busy() { [ -f "$runner_db" ] && [ "$(sqlite3 -readonly "$runner_db" "SELECT count(*) FROM jobs WHERE status = 'running'" 2>/dev/null || echo 0)" != 0 ]; }
+if touches '^services/runner/' && runner_busy; then
+  log "waiting for $short: a coding job is running and the runner has to restart"; exit 0
+fi
+
+failing() { { scripts/healthcheck.sh 2>/dev/null || true; } | sed -n 's/^  FAIL  \(.*\)  .*/\1/p; s/^  FAIL  \(.*\)$/\1/p' | sort -u; }
+# Each step checks itself: set -e doesn't apply inside a function called from an if.
+apply() { # from to: bring what runs here from one commit to the other
+  local from="$1" to="$2" diff
+  diff="$(git diff --name-only "$from" "$to")"
+  git reset -q --hard "$to" || return 1
+  if grep -q '^services/runner/package-lock.json' <<< "$diff"; then
+    npm ci --prefix services/runner --no-audit --no-fund --loglevel=error || return 1
+  fi
+  if grep -q '^services/ops-mcp/package-lock.json' <<< "$diff"; then
+    npm ci --prefix services/ops-mcp --no-audit --no-fund --loglevel=error || return 1
+  fi
+  docker compose up -d --build --quiet-pull || return 1
+  if grep -qE '^(config/paperclip\.example\.yaml|config/agents/|scripts/paperclip-setup\.mjs)' <<< "$diff"; then
+    node scripts/paperclip-setup.mjs < /dev/null || return 1
+  fi
+  if grep -q '^services/runner/' <<< "$diff"; then
+    systemctl --user restart pennyworth-runner || return 1
+  fi
+}
+
+log "deploying $short over ${current:0:7}: $(wc -l <<< "$changed") file(s)"
+before="$(failing)"
+if apply "$current" "$target" > "$state/last.log" 2>&1; then
+  sleep 30   # let restarted containers report healthy
+  after="$(failing)"
+  new="$(comm -13 <(echo "$before") <(echo "$after") | sed '/^$/d')"
+  if [ -z "$new" ] && scripts/verify-security.sh >> "$state/last.log" 2>&1; then
+    log "deployed $short"
+    echo "$target" > "$state/deployed"
+    if touches '^config/[a-z]+\.example\.yaml$|^\.env\.example$'; then
+      task "Pennyworth $short changed example config" "Compare your config with the examples: $(grep -E '^config/[a-z]+\.example\.yaml$|^\.env\.example$' <<< "$changed" | tr '\n' ' ')"
+    fi
+    if touches '^scripts/server/provision-ubuntu\.sh$'; then
+      task "Pennyworth $short changed the server setup" "Run scripts/server/provision-ubuntu.sh system and units as root on the server."
+    fi
+    exit 0
+  fi
+  reason="${new:+new healthcheck failures: $(echo $new)}"; reason="${reason:-security checks failed}"
+else
+  reason="the deploy step failed (see $state/last.log)"
+fi
+
+log "rolling back $short: $reason"
+echo "$target" >> "$state/rolled-back"
+apply "$target" "$current" >> "$state/last.log" 2>&1 || log "the rollback itself failed; see $state/last.log"
+task "Pennyworth deploy of $short rolled back" "$reason. Back on ${current:0:7}; this commit won't be retried, a newer one will. Log: $state/last.log on the server."
+exit 1

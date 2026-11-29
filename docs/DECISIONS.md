@@ -975,3 +975,14 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
 - **Left behind:** the runner's repository cache, which is re-cloned on demand; closed tasks' workspaces; Paperclip's older dumps. Codex signs in fresh on the server, so the laptop's own `codex` keeps its rotating refresh token.
 - **Trade-off:** an unplanned reboot needs the user (or an agent on the laptop) to unlock. Accepted over keeping the key on the machine.
 - **The way to deploy, not just this install (the user's ask):** the README's "Deploying on a server" takes a first install from an empty server to a running instance. `provision-ubuntu.sh` takes its user, key, time zone and paths from `PENNYWORTH_*` variables, kept in `/etc/pennyworth/provision.env`. Sign-ins that come back to a port go through an SSH forward (`GOOGLE_AUTH_PORT` pins Google's, which was random).
+
+## D-85: The server deploys itself from master
+
+- **Problem:** with Pennyworth on a server (D-84), a merged change still had to be pulled and rebuilt by hand. The user wants Pennyworth to update Pennyworth: an agent opens a PR, the user reviews and merges it, and the merge reaches the server on its own.
+- **Decision:** `scripts/server/deploy.sh`, from a user timer every 5 minutes (`pennyworth-deploy.timer`, enabled on purpose, never by setup).
+  - **The server pulls; nothing pushes to it.** It stays closed to the internet. GitHub holds no credentials for it, and no self-hosted runner can take a public repository's PR code onto the server.
+  - **A commit deploys only when** it's a fast-forward of a clean checkout, GitHub verified its signature, `ci` passed on it, and it wasn't rolled back before. With `master` protected (PRs only, admins included, `ci` required, 2026-11-29), that means a merged PR.
+  - **A runner restart never cuts a job short:** a change under `services/runner/` waits until the runner's state shows no running job.
+  - **It redeploys with the tools already used by hand:** `docker compose up -d --build` (recreates only what changed), `npm ci` where a host lockfile changed, `paperclip-setup.mjs` when agent config changed, and a runner restart.
+  - **Rolled back on a new failure, not on any failure:** the healthcheck's failing checks are compared before and after, so an expired sign-in doesn't block every deploy. A rolled-back commit is never retried; a newer one is. Rollbacks, new example config and changes to the server's setup script become tasks for the user.
+- **Not yet:** a deploy doesn't run a backup first. The hourly one is at most an hour old, and the database isn't rolled back with the code.

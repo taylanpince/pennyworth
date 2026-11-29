@@ -30,6 +30,24 @@ How a server install is put together (D-84). The steps to set one up are in the 
 - **Units:** `~/.config/systemd/user/pennyworth-{runner,backup,transcripts}.*`, written by `provision-ubuntu.sh units`. The transcript watcher watches `PENNYWORTH_TRANSCRIPTS` and its direct subfolders as they were when the units were written.
 - **Settings:** `/etc/pennyworth/provision.env` (no secrets) keeps what the first run was given, so a re-run needs no variables.
 
+## Deploying updates
+
+`scripts/server/deploy.sh` (D-85), from `pennyworth-deploy.timer` every 5 minutes or by hand. The server pulls; nothing pushes to it, and GitHub holds no credentials for it.
+
+- **What deploys:** the newest `origin/master`, and only when:
+  - it's a fast-forward of what runs, and the checkout has no local edits (untracked personal config is fine)
+  - GitHub shows its signature verified (PR merges are signed by GitHub)
+  - the `ci` check passed on it
+  - it wasn't rolled back before
+- **Waiting for jobs:** a change under `services/runner/` waits until no coding job is running, so a restart never cuts one short.
+- **How:**
+  1. `git reset --hard` to the commit, and `npm ci` where a host lockfile changed.
+  2. `docker compose up -d --build`, which recreates only the containers whose image or config changed.
+  3. `paperclip-setup.mjs` if the agents' config changed, and a runner restart if its code changed.
+- **Checks:** the healthcheck's failing checks are compared before and after, so a sign-in that was already expired doesn't count. A new failure, or failing security checks, rolls back the same way: back to the previous commit, never to retry this one. Then it files a task for you.
+- **Needs a person:** a change to the example config or to `provision-ubuntu.sh` also files a task. Those need you: new config keys, or a root run of the setup.
+- **Where to look:** `journalctl --user -u pennyworth-deploy`, plus `~/.local/state/pennyworth-deploy/` (`last.log`, `deployed`, `rolled-back`).
+
 ## Moving an existing install onto a server
 
 `scripts/server/migrate.sh`, run on the old host:
