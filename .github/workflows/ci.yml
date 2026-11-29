@@ -39,7 +39,8 @@ jobs:
           cache-dependency-path: services/${{ matrix.service }}/package-lock.json
       - run: npm ci --no-audit --no-fund
       - name: typecheck
-        run: if node -e 'process.exit(require("./package.json").scripts?.typecheck ? 0 : 1)'; then npm run typecheck; fi
+        run: |
+          if node -e 'process.exit(require("./package.json").scripts?.typecheck ? 0 : 1)'; then npm run typecheck; fi
       - run: npm test
         env:
           PENNYWORTH_CONNECTION_CHECKS: "off"
