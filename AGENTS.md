@@ -140,7 +140,8 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **Git:**
   - Use conventional commits.
   - Stage explicit paths, **never `git add -A`**. The user keeps unrelated files in the tree; gThumb writes `.comments/` sidecars, which are ignored now.
-  - The user has asked for work to be committed to `master` and pushed to `origin` (github.com/taylanpince/pennyworth) once verified. Run `scripts/verify-security.sh` first.
+  - **`master` takes PRs only, admins included** (branch protection, 2026-11-29): the runner and every agent push with the user's own GitHub identity, an admin, so a bypass for admins would bypass the agents too. Work goes on a branch, then a PR, and merges once the `ci` check passes (`.github/workflows/ci.yml`: every service's tests and typecheck, `verify-security.sh --static`, the setup tests, shell syntax). Run `scripts/verify-security.sh` first.
+  - **A PR that touches `.github/guardrails.txt`'s files gets the `guardrails` label:** the code that limits what agents can do. Review those changes line by line, whoever wrote them, and add a file there when it starts constraining agents.
 - **NixOS:**
   - Never run `sudo` or switch the system yourself.
   - The user's config is in `~/config` (flake in `~/config/nixos`, Home Manager in `nixos/home/taylan.nix`). Flakes evaluate purely, so vendor modules into that repo rather than importing from here.

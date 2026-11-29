@@ -1,0 +1,110 @@
+# Tests, typechecks and the repository's security checks, on GitHub's runners with no secrets.
+# `ci` is the one required check on master. Actions are pinned to commits: this repository is
+# public and its PRs can come from an agent.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    name: service (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [board, buildkite-mcp, clickhouse-mcp, cloudflare-mcp, github-mcp, glean-mcp, google-workspace-mcp,
+                  grafana-mcp, jira-mcp, ops-mcp, primer-mcp, runner, slack-mcp, telegram-mcp, whatsapp-mcp]
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/${{ matrix.service }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: typecheck
+        run: if node -e 'process.exit(require("./package.json").scripts?.typecheck ? 0 : 1)'; then npm run typecheck; fi
+      - run: npm test
+        env:
+          PENNYWORTH_CONNECTION_CHECKS: "off"
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/ops-mcp/package-lock.json
+      # verify-security.sh and paperclip-setup read YAML with ops-mcp's copy of yaml.
+      - run: npm ci --no-audit --no-fund --prefix services/ops-mcp
+      - name: security checks (repository only)
+        run: scripts/verify-security.sh --static
+      - name: setup and Paperclip patch tests
+        run: node --test scripts/paperclip-setup.test.mjs services/paperclip/recovery-sweep.test.mjs
+      - name: shell syntax
+        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+
+  guardrails:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: flag changes to the files that constrain agents
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -f   # patterns are matched, never expanded against the checkout
+          patterns=$(sed 's/#.*//' .github/guardrails.txt)   # one glob per line, comments dropped
+          hits=""
+          while read -r f; do
+            for p in $patterns; do
+              # shellcheck disable=SC2053
+              [[ "$f" == $p ]] && { hits+="$f"$'\n'; break; }
+            done
+          done < <(git diff --name-only "$BASE" "$HEAD")
+          if [ -z "$hits" ]; then echo "No guardrail files changed."; exit 0; fi
+          { echo "### Guardrail files changed"; echo; echo "Review these line by line:"; echo; printf -- '- `%s`\n' $hits; } >> "$GITHUB_STEP_SUMMARY"
+          for f in $hits; do echo "::warning file=$f::guardrail file changed: review it line by line"; done
+          # A PR from a fork gets a read-only token: the warning above still shows.
+          gh label create guardrails --color B60205 --description "Changes files that constrain agents" 2>/dev/null || true
+          gh pr edit "$PR" --add-label guardrails || echo "could not label the PR (read-only token)"
+
+  ci:
+    if: always()
+    needs: [service, checks]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every job passed
+        run: '[ "${{ needs.service.result }}" = success ] && [ "${{ needs.checks.result }}" = success ]'
