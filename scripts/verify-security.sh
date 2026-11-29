@@ -300,10 +300,10 @@ aws_session="$(awk '/^export async function awsSession/,/^}/' services/runner/sr
 profile_sandbox="$(awk '/^function permissionProfile/,/^}/' services/runner/src/engines.mjs)"
 echo "$profile_sandbox" | grep -Fq '":root": "read"' \
   && echo "$profile_sandbox" | grep -Fq 'filesystem[dir] = "deny"' \
-  && echo "$profile_sandbox" | grep -Fq 'cfg.aws?.hidden' \
-  && echo "$profile_sandbox" | grep -Fq 'cfg.gcp?.hidden' \
+  && echo "$profile_sandbox" | grep -Fq 'const hidden = hiddenPaths(cfg);' \
+  && grep -Fq 'export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? []), ...(cfg.jobHidden ?? [])];' services/runner/src/engines.mjs \
   && grep -Fq 'sandbox?.credential_isolation ?? (platform === "darwin" ? "permissions" : "bwrap")' services/runner/src/config.mjs \
-  && pass "runner: optional single sandbox denies cloud credential reads and confines writes; bwrap remains the Linux default" || fail "runner: single sandbox lost credential denial or the default isolation mode"
+  && pass "runner: optional single sandbox denies credential reads (cloud sign-ins and D-86) and confines writes; bwrap remains the Linux default" || fail "runner: single sandbox lost credential denial or the default isolation mode"
 grep -Fq 'default_permissions="pennyworth-job"' services/runner/src/engines.mjs \
   && grep -Fq 'await checkCodexPermissions({ cfg, worktree' services/runner/src/engines.mjs \
   && grep -Fq 'stdout.trim() !== "pennyworth-permissions-ok"' services/runner/src/engines.mjs \
@@ -356,8 +356,22 @@ merge_writes="$(sed -n '/^export const WRITES/,/^\];/p' services/runner/src/merg
 # The Engineer's own tools (docs/design/conversational-engineers.md): a fixed command list on the per-run
 # loopback endpoint, every write checked against the user's words, and the check given nothing else. Draft PRs and
 # Primer documents of the agent's own work skip it (D-70): a PR counts as its own only where the runner opened it (the PR watch and the cross-model review only read that record).
+# Jobs hold no credentials (D-86): the sandbox hides GitHub's key and gh login, Pennyworth's secrets and data,
+# and the Docker and systemd sockets; the agent's gh and git reach GitHub only through the runner, reads only.
+grep -q 'join(homedir(), ".ssh"),' services/runner/src/config.mjs && grep -q 'join(homedir(), ".config/gh"),' services/runner/src/config.mjs \
+  && grep -qF '      secrets,' services/runner/src/config.mjs && grep -qF '"/run/docker.sock",' services/runner/src/config.mjs \
+  && grep -qF '`/run/user/${process.getuid?.() ?? 0}`,' services/runner/src/config.mjs \
+  && grep -qF 'export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? []), ...(cfg.jobHidden ?? [])];' services/runner/src/engines.mjs \
+  && grep -qF '  const hidden = hiddenPaths(cfg);' services/runner/src/engines.mjs && grep -qF '  const paths = hiddenPaths(cfg).filter((d) => existsSync(d));' services/runner/src/engines.mjs \
+  && ! grep -qE 'exec |execFile|spawn' services/runner/bin/gh && grep -qF '${url}/gh' services/runner/bin/gh \
+  && ! grep -qE 'exec ssh|spawn|execFile' services/runner/bin/git-ssh-no-push \
+  && grep -qF "const m = String(command).match(/^git-upload-pack '\\/?([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+?)(?:\\.git)?\\/?'$/);" services/runner/src/gitproxy.mjs \
+  && grep -qF 'if (req.host !== "github.com" || !repo) {' services/runner/src/gitproxy.mjs \
+  && grep -qF '  const refusal = ghRefusal(argv);' services/runner/src/main.mjs \
+  && pass "runner: jobs can't read credentials, Pennyworth's data or the Docker and systemd sockets; their gh and git fetches go through the runner, reads only (D-86)" \
+  || fail "runner: what jobs can read, or their way to GitHub, changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
-[ "$tools" = 'export const TOOLS = ["repo", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
+[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
   && grep -q 'check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command,' services/runner/src/main.mjs \
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \

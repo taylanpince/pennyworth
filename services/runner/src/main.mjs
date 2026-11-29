@@ -5,12 +5,13 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { FOR_OTHERS, RUNNER_MARKER, SUPERVISOR_MARKER, deliveredFrom, isAgentSubtask, isUserPart, ownRequest, findRepos, mentionedRepos, isClaudeModel, normalizeRepo, openrouterModels, crewNames, personaFor, roleEngine, parseCommand, pickedEngine, pickedReviewers, pickerFor, repoAllowed, roleReviewers, resolveEngine, resolveShells, stripHidden } from "./commands.mjs";
 import { loadConfig } from "./config.mjs";
 import { observes, runAgent } from "./engines.mjs";
 import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
+import { ghRefusal, runGh } from "./ghread.mjs";
 import { gcpSession } from "./gcp.mjs";
 import { awsSession, checkAwsCommand, runAwsWrite, showCommand } from "./aws.mjs";
 import { linkFiles, mentionedFiles, outputs, shareable, shareOutputs, syncFiles } from "./files.mjs";
@@ -2399,7 +2400,21 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   remember: agentRemember,
   propose: agentPropose,
   memory: agentMemory,
+  gh: agentGh,
 });
+
+/**
+ * The agent's `gh` (D-86): reads only, run here with the user's login, in the agent's directory when
+ * that's inside its workspace. Answers with gh's own output and exit code, for bin/gh to pass on.
+ */
+async function agentGh(ctx, args) {
+  const argv = Array.isArray(args.args) ? args.args.map(String) : [];
+  const refusal = ghRefusal(argv);
+  if (refusal) throw new Error(refusal);
+  const asked = resolve(String(args.cwd || ctx.workspace));
+  const cwd = asked === ctx.workspace || asked.startsWith(`${ctx.workspace}/`) ? asked : ctx.workspace;
+  return JSON.stringify(await runGh(argv, existsSync(cwd) ? cwd : ctx.workspace, { signal: ctx.signal }));
+}
 
 /** Each repository in the workspace for the prompt; with `naming`, its branch naming rules and examples. */
 async function repoInfo(workspace, { naming } = {}) {
