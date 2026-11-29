@@ -123,6 +123,9 @@ sandbox:
   # secrets and data, the runner's database, the Docker and systemd sockets): private folders of
   # your own the runner can't know about, such as the transcripts folder and the vault.
   # hidden: [~/Documents/transcripts, ~/obsidian]
+  # Each job runs in its task's own home (D-87): the user's home isn't there. Its workspace, the
+  # writable caches above and these read-only files of yours are bound back in (default: pnpm's config).
+  # home_readonly: [~/.config/pnpm]
   # Writable besides the task worktree (build caches); everything else is read-only to the agent.
   extra_writable_roots:
     - ~/.cache

@@ -1003,3 +1003,21 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
   - **The agent's git fetches go through the runner:** `bin/git-ssh-no-push` connects to a loopback proxy, which runs the real ssh for `git-upload-pack` from github.com only and streams git's protocol both ways. A push never gets a connection.
 - **Checked on the server, in a real job sandbox:** every hidden path was empty, Docker and the systemd bus were unreachable, the network worked, a `gh` read and a private-repo fetch worked through the runner, a `gh` write was refused (exit 3), and a push was refused with nothing reaching GitHub.
 - **Not yet:** each job still sees the rest of the home folder: other tasks' workspaces, Claude Code's shared session folder, other jobs' one-hour gcloud tokens, and the engines' own sign-ins (`~/.codex`), which they need. An empty home per job, with only what it needs bound back in, would close that; it's the follow-up.
+
+## D-87: Each task in its own home
+
+- **Problem:** after D-86 a job could no longer read credentials or Pennyworth's data, but it still ran in the user's home. There it could read other tasks' workspaces, the Claude Code and Codex session folders every task shared (other tasks' whole conversations, with whatever they read from Slack or mail), other jobs' gcloud tokens, and anything of the user's not on the hidden list. D-86 named this as its follow-up.
+- **Decision:** a job runs in its task's own home, `<state_dir>/homes/<task>`, which bwrap mounts over the user's home, so tools see a normal home that holds only that task. Bound back in:
+  - **read-write:** the workspace, the shared build caches (`extra_writable_roots`), and the job's gcloud and AWS session folders
+  - **read-only:** the runner's `bin` (the job's `pennyworth`, `gh` and git wrappers) and `sandbox.home_readonly` (pnpm's config by default)
+
+  Outside the home, `/run/user` and the Docker socket stay hidden (D-86).
+- **Engines:**
+  - **Claude Code** keeps its config in the task's home, since its token comes from the environment. With `auth: login` its sign-in is one shared file, so that folder stays the runner's and is bound in.
+  - **Codex** gets a copy of the runner's `auth.json`. Refresh tokens rotate, so when Codex refreshes, the runner writes the new one back within seconds, and other tasks start from it.
+  - **opencode** keeps everything under the home already.
+  - **Moving over:** existing sessions move into the task's home the first time: Claude Code's project folders for the workspace, and the Codex session being resumed.
+- **`/tmp` is the job's own,** but `nix develop` makes the job's `TMPDIR` in the real `/tmp` before bwrap starts. A small `sh` step binds it back, since the path is only known then; without it `codex sandbox` panicked in the live test.
+- **Codex's last message** is written in the workspace (`.pennyworth/last-message.md`), not the runner's logs folder (hidden since D-86), with a copy next to the log as before.
+- **Checked on the server, in a real job sandbox:** the home held only the task's things. The checkout, runner state, secrets, SSH key, gh login, Documents and the vault were absent. Git identity and commits, `gh` reads, private fetches and the caches worked. Real Claude Code and Codex calls authenticated and answered from inside the task's home.
+- **Still shared, on purpose:** the build caches (fast, and their contents are packages); the Codex sign-in (one account). The macOS permissions mode keeps the user's home with D-86's hidden list.

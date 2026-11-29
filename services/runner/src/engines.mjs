@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { REPO_ROOT } from "./config.mjs";
+import { bringCodexSession, outside, prepareHome, syncCodexAuth } from "./home.mjs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { progressTracker } from "./progress.mjs";
@@ -142,21 +144,31 @@ export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hi
  * directory gets an empty tmpfs; a file or socket (Docker's, the runner's database) gets /dev/null
  * over it, since /run itself can't go (DNS lives there).
  */
-export function hiding(cfg, argv) {
+export function hiding(cfg, argv, taskHome) {
   if (cfg.sandbox?.credential_isolation === "permissions") return argv;
-  const paths = hiddenPaths(cfg).filter((d) => existsSync(d));
-  const binds = paths.flatMap((d) => (statSync(d).isDirectory() ? ["--tmpfs", d] : ["--ro-bind", "/dev/null", d]));
-  return paths.length ? ["bwrap", "--dev-bind", "/", "/", ...binds, "--die-with-parent", "--", ...argv] : argv;
+  const real = homedir();
+  // With the task's own home (D-87) the user's home is gone, so only what lies outside it is hidden.
+  const paths = hiddenPaths(cfg).filter((d) => existsSync(d) && !(taskHome && (d === real || d.startsWith(`${real}/`))));
+  const hide = paths.flatMap((d) => (statSync(d).isDirectory() ? ["--tmpfs", d] : ["--ro-bind", "/dev/null", d]));
+  if (!taskHome) return paths.length ? ["bwrap", "--dev-bind", "/", "/", ...hide, "--die-with-parent", "--", ...argv] : argv;
+  const rw = taskHome.binds.filter((d) => existsSync(d)).flatMap((d) => ["--bind", d, d]);
+  const ro = taskHome.readOnly.filter((d) => existsSync(d)).flatMap((d) => ["--ro-bind", d, d]);
+  // A /tmp of its own, but the devshell's TMPDIR (/tmp/nix-shell.…) is made before bwrap starts and
+  // only known then: sh binds it back in place of the marker (unless it is /tmp itself).
+  return ["sh", "-c", TMPDIR_BACK, "sh", "--dev-bind", "/", "/", ...hide, "--bind", taskHome.home, real, ...rw, ...ro, "--tmpfs", "/tmp", TMPDIR_MARK, "--die-with-parent", "--", ...argv];
 }
+
+const TMPDIR_MARK = "--pennyworth-tmpdir";
+const TMPDIR_BACK = `t="\${TMPDIR:-/tmp}"; n=$#; while [ $n -gt 0 ]; do a="$1"; shift; n=$((n - 1)); if [ "$a" = "${TMPDIR_MARK}" ]; then [ "$t" != /tmp ] && set -- "$@" --bind "$t" "$t"; else set -- "$@" "$a"; fi; done; exec bwrap "$@"`;
 
 /**
  * Command line for one engine run. Codex sandboxes its own tool calls; opencode and Claude Code run
  * inside `codex sandbox`. `gcp` and `aws` are the job's gcloud and AWS sessions (src/gcp.mjs, src/aws.mjs),
  * for engines that observe.
  */
-export function buildCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp, aws }) {
+export function buildCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp, aws, taskHome }) {
   const built = engineCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp: observes(engine.kind) && !cfg.localCad ? gcp : undefined, aws: observes(engine.kind) && !cfg.localCad ? aws : undefined });
-  return { ...built, argv: hiding(cfg, built.argv) };
+  return { ...built, argv: hiding(cfg, built.argv, taskHome) };
 }
 
 function engineCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp, aws }) {
@@ -222,7 +234,7 @@ function engineCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp,
     if (auth === "token" && !existsSync(cfg.claudeTokenFile)) throw new Error(`Claude Code isn't set up for the runner: run \`claude setup-token\` and save the token to \`${cfg.claudeTokenFile}\` (0600).`);
     if (auth === "login" && !existsSync(join(cfg.claudeConfigDir, ".credentials.json"))) throw new Error("Sign in to Claude in the runner-owned config directory before using login authentication.");
     const token = auth === "token" ? readFileSync(cfg.claudeTokenFile, "utf8").trim() : undefined;
-    mkdirSync(cfg.claudeConfigDir, { recursive: true, mode: 0o700 });
+    mkdirSync(cfg.claudeConfigHost ?? cfg.claudeConfigDir, { recursive: true, mode: 0o700 });
     // Headless, no prompts (the codex sandbox is the write boundary), and nothing from your own
     // Claude setup: a runner-owned config dir, no settings files (yours or the repo's: no hooks),
     // no MCP servers but the read-only endpoints (Primer; Grafana, Slack, Glean, ClickHouse, Cloudflare, Jira, Buildkite), and no claude.ai connectors.
@@ -268,9 +280,30 @@ const userMessage = (text) => `${JSON.stringify({ type: "user", message: { role:
  * The agent's environment: no SSH agent (fetch only via the runner), read-only gh first on PATH,
  * and a git ssh wrapper that refuses pushes.
  */
-export async function runAgent({ cfg, engine, shells, worktree, prompt, sessionId, logPath, signal, env: jobEnv = {}, gcp, aws, channel, onProgress }) {
-  const lastMessageFile = `${logPath}.last.md`;
-  const { argv, env, promptAsArg, streamInput } = buildCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp, aws });
+export async function runAgent({ cfg: given, engine, shells, worktree, prompt, sessionId, logPath, signal, env: jobEnv = {}, gcp, aws, channel, onProgress }) {
+  // The task's own home (D-87), wherever bwrap is the sandbox: the job sees it in place of the user's.
+  const own = given.stateDir && given.sandbox?.credential_isolation !== "permissions" ? prepareHome(given, worktree) : undefined;
+  const login = given.claudeAuth === "login"; // a sign-in shared by every task stays in the runner's folder
+  const cfg = own && !login ? { ...given, claudeConfigDir: own.claudeConfigDir, claudeConfigHost: outside(own.home, own.claudeConfigDir) } : given;
+  let taskHome;
+  if (own) {
+    const caches = (cfg.sandbox?.extra_writable_roots ?? []).map(expand);
+    for (const c of caches) mkdirSync(c, { recursive: true });
+    taskHome = {
+      home: own.home,
+      binds: [worktree, ...caches, gcp?.root, aws?.root, ...(login ? [cfg.claudeConfigDir] : [])].filter(Boolean),
+      readOnly: [cfg.ghWrapperDir, ...(cfg.localCad ? ["scripts/cad", "services/runner/cad", "data/cad"].map((d) => join(REPO_ROOT, d)) : []), ...(cfg.sandbox?.home_readonly ?? ["~/.config/pnpm"]).map(expand)].filter(Boolean),
+    };
+    if (engine.kind === "codex") bringCodexSession(own.home, sessionId);
+  }
+  // In the workspace, which the job sees at the same path; a copy stays next to the log, as before.
+  const lastMessageFile = own ? join(worktree, ".pennyworth", "last-message.md") : `${logPath}.last.md`;
+  if (own) {
+    mkdirSync(dirname(lastMessageFile), { recursive: true });
+    rmSync(lastMessageFile, { force: true });
+  }
+  const stopCodexAuth = own && engine.kind === "codex" ? syncCodexAuth(own.home) : () => {};
+  const { argv, env, promptAsArg, streamInput } = buildCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp, aws, taskHome });
   const full = inDevshells(cfg.devshells.flake, shells, promptAsArg ? [...argv, prompt] : argv);
   const agentEnv = {
     ...process.env,
@@ -406,9 +439,10 @@ export async function runAgent({ cfg, engine, shells, worktree, prompt, sessionI
       clearTimeout(lingering);
       if (channel) channel.send = () => false;
       log.end();
+      stopCodexAuth();
       let lastMessage = existsSync(lastMessageFile) ? readFileSync(lastMessageFile, "utf8").trim() : finalText.trim();
       if (!lastMessage && engine.kind !== "codex") lastMessage = finalText.trim();
-      if (lastMessage) writeFileSync(lastMessageFile, lastMessage);
+      if (lastMessage) writeFileSync(`${logPath}.last.md`, lastMessage);
       resolve({ code, sessionId: found, lastMessage, timedOut, cancelled, context });
     });
   });

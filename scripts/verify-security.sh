@@ -362,13 +362,15 @@ grep -q 'join(homedir(), ".ssh"),' services/runner/src/config.mjs && grep -q 'jo
   && grep -qF '      secrets,' services/runner/src/config.mjs && grep -qF '"/run/docker.sock",' services/runner/src/config.mjs \
   && grep -qF '`/run/user/${process.getuid?.() ?? 0}`,' services/runner/src/config.mjs \
   && grep -qF 'export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? []), ...(cfg.jobHidden ?? [])];' services/runner/src/engines.mjs \
-  && grep -qF '  const hidden = hiddenPaths(cfg);' services/runner/src/engines.mjs && grep -qF '  const paths = hiddenPaths(cfg).filter((d) => existsSync(d));' services/runner/src/engines.mjs \
+  && grep -qF '  const hidden = hiddenPaths(cfg);' services/runner/src/engines.mjs && grep -qF '  const paths = hiddenPaths(cfg).filter((d) => existsSync(d) && !(taskHome && (d === real || d.startsWith(`${real}/`))));' services/runner/src/engines.mjs \
   && ! grep -qE 'exec |execFile|spawn' services/runner/bin/gh && grep -qF '${url}/gh' services/runner/bin/gh \
   && ! grep -qE 'exec ssh|spawn|execFile' services/runner/bin/git-ssh-no-push \
   && grep -qF "const m = String(command).match(/^git-upload-pack '\\/?([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+?)(?:\\.git)?\\/?'$/);" services/runner/src/gitproxy.mjs \
   && grep -qF 'if (req.host !== "github.com" || !repo) {' services/runner/src/gitproxy.mjs \
   && grep -qF '  const refusal = ghRefusal(argv);' services/runner/src/main.mjs \
-  && pass "runner: jobs can't read credentials, Pennyworth's data or the Docker and systemd sockets; their gh and git fetches go through the runner, reads only (D-86)" \
+  && grep -qF '"--bind", taskHome.home, real, ...rw, ...ro, "--tmpfs", "/tmp"' services/runner/src/engines.mjs \
+  && grep -qF 'const own = given.stateDir && given.sandbox?.credential_isolation !== "permissions" ? prepareHome(given, worktree) : undefined;' services/runner/src/engines.mjs \
+  && pass "runner: jobs can't read credentials, Pennyworth's data or the Docker and systemd sockets, and each runs in its task's own home; their gh and git fetches go through the runner, reads only (D-86, D-87)" \
   || fail "runner: what jobs can read, or their way to GitHub, changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
 [ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
