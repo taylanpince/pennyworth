@@ -83,7 +83,8 @@ seed() {
   preflight
   say "Pennyworth checkout (code, .env, config; not data/)"
   copy --exclude /data/ --exclude /backups/ --exclude node_modules/ "$repo/" "$dest:$repo/"
-  remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error"   # the runner runs on the host
+  # The runner runs on the host; scripts (verify-security.sh, …) load yaml from ops-mcp's packages.
+  remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error && npm ci --prefix services/ops-mcp --no-audit --no-fund --loglevel=error"
   say "NixOS config (the runner's devshells come from it)"
   copy_live --exclude /nixos/result "$HOME/config/" "$dest:$HOME/config/"
   say "Reference docs, transcripts, the vault folders ops-mcp reads and writes"
@@ -142,7 +143,8 @@ cutover() {
 
   say "Checkout, and the images built there before anything stops"
   copy --exclude /data/ --exclude /backups/ --exclude node_modules/ "$repo/" "$dest:$repo/"
-  remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error"   # the runner runs on the host
+  # The runner runs on the host; scripts (verify-security.sh, …) load yaml from ops-mcp's packages.
+  remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error && npm ci --prefix services/ops-mcp --no-audit --no-fund --loglevel=error"
   # The board's LAN listener: loopback only, behind tailscale serve.
   remote "cd '$repo' && sed -i \
     -e 's|^BOARD_LAN_CLIENTS=.*|BOARD_LAN_CLIENTS=10.231.1.1/32|' \
@@ -158,7 +160,7 @@ cutover() {
 
   say "Live state: data (newest Paperclip dump only), secrets"
   local backups="data/paperclip/instances/default/data/backups"
-  copy --exclude "/$backups/" --exclude /.migrate-tasks.rsync "$repo/data/" "$dest:$repo/data/"
+  copy --exclude "/${backups#data/}/" --exclude /.migrate-tasks.rsync "$repo/data/" "$dest:$repo/data/"   # paths relative to data/
   newest="$(ls -t "$repo/$backups" 2>/dev/null | head -1 || true)"
   [ -n "$newest" ] && copy "$repo/$backups/$newest" "$dest:$repo/$backups/"
   copy --exclude /telegram.d27-backup/ "$secrets/" "$dest:$secrets/"
