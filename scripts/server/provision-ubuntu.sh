@@ -23,6 +23,11 @@ public_ssh="${PUBLIC_SSH:-1}"
 profile=/nix/var/nix/profiles/pennyworth
 nixpkgs="github:NixOS/nixpkgs/nixos-26.05"
 
+# Ubuntu's archive sits behind a CDN that answers 520/522 now and then: retry before giving up.
+apt_update() {
+  for i in 1 2 3 4 5; do apt-get update -q && return; echo "apt-get update failed, retrying ($i)" >&2; sleep $((i * 10)); done
+  return 1
+}
 say() { printf '\n== %s\n' "$*"; }
 [ "$(id -u)" = 0 ] || { echo "error: run as root" >&2; exit 1; }
 . /etc/os-release
@@ -39,7 +44,7 @@ repo_suite() {
 system() {
   say "Packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -q
+  apt_update
   apt-get full-upgrade -yq
   apt-get install -yq --no-install-recommends \
     ca-certificates curl gnupg git rsync sqlite3 jq xz-utils cryptsetup ufw apparmor apparmor-utils \
@@ -63,7 +68,7 @@ EOF
   curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/$ts.noarmor.gpg" -o /etc/apt/keyrings/tailscale.gpg
   echo "deb [signed-by=/etc/apt/keyrings/tailscale.gpg] https://pkgs.tailscale.com/stable/ubuntu $ts main" \
     > /etc/apt/sources.list.d/tailscale.list
-  apt-get update -q
+  apt_update
   apt-get install -yq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin tailscale
   systemctl enable --now tailscaled
 

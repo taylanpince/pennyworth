@@ -22,7 +22,7 @@ Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server
   ```
 
   The passphrase is in that laptop file (0600) and in the password manager, nowhere else. Security updates install themselves but never reboot (`/etc/apt/apt.conf.d/52pennyworth`): reboot by hand, then unlock.
-- **Access:** SSH by key only.
+- **Access:** SSH by key only. On the laptop, `~/.ssh/config` maps `pennyworth` to its tailnet address with `HostKeyAlias pennyworth`, because WARP's DNS doesn't resolve tailnet names.
   - root takes the laptop's key.
   - taylan takes the laptop's key, plus the tunnel key, which can forward 3120 and 3100 and do nothing else. Both are in `/etc/ssh/authorized_keys/taylan`, so they work while `/home` is locked.
   - taylan has no sudo: the runner and every job run as taylan.
@@ -52,7 +52,7 @@ Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server
    - `provision-ubuntu.sh home < passphrase` (over SSH stdin, from the laptop file)
    - `pennyworth-unlock`
    - `provision-ubuntu.sh units`
-3. Run `tailscale up --hostname pennyworth` and approve the machine. Then:
+3. Run `tailscale up --hostname pennyworth`, approve the machine, then `tailscale set --accept-dns=false`. The tailnet resolver answered public names with addresses that timed out (2026-11-29), which breaks apt and every outside call. Then:
    - `tailscale serve --bg --https=443 http://127.0.0.1:80`
    - `PUBLIC_SSH=0 provision-ubuntu.sh system`
    - in Robot, set a firewall that drops new inbound connections
