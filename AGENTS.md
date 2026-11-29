@@ -1,11 +1,11 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-82) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-84) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
 ```text
-host (NixOS, user taylan)
+host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is a client through an SSH tunnel, D-84)
 ├── pennyworth-runner (systemd --user, node, runs AS THE USER)   services/runner/
 │     polls Paperclip: engineer tasks → Codex/Claude Code/OpenRouter jobs in per-task workspaces under ~/pennyworth/tasks (D-41);
 │                      what a job makes for others (Primer document, .pennyworth/out/) is attached to its task (D-54),
@@ -154,6 +154,16 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 - **`$` in replacement strings.** In JS `String.replace`, `$$` in the replacement means a literal `$`. Script edits to `compose.yaml` turned `$$(cat …)` into `$(cat …)` twice and silently dropped env exports. Use the Edit tool for anything with `$`, then **re-read** the result.
 - **`pkill -f <pattern>` can kill your own shell** if the pattern appears in your command line. Use `pgrep -f '[s]ervices/…'` or `$!`.
+
+### The server (D-84)
+
+- **Pennyworth runs on `pennyworth`, not the laptop.** The commands above run there, as taylan over the tailnet (`ssh taylan@pennyworth`). The laptop's `127.0.0.1:3120`/`:3100` are an SSH tunnel to it (`pennyworth-tunnel`). Runbook: `docs/deployment/server.md`.
+- **Never run Pennyworth on two machines at once.** Two runners race on one Paperclip, and Atlassian's rotating refresh tokens break the other install's sign-in. The laptop's units (`nixos/home/pennyworth.nix`) go when the server's (`provision-ubuntu.sh units`) are enabled.
+- **`/home` is locked after every reboot** and nothing runs until `pennyworth-unlock`. Docker and taylan's user manager require the mount, so a stack never starts on an empty home. Don't add a key file or a crypttab entry: a crypttab entry made boot wait forever for a passphrase.
+- **Docker's published ports bypass the host firewall.** Every port in `compose.yaml` must stay on 127.0.0.1, and `BOARD_LAN_BIND` with them; the phone reaches the board through `tailscale serve`.
+- **taylan has no sudo there,** on purpose: jobs run as taylan. Root is SSH-key only. System changes go in `scripts/server/provision-ubuntu.sh` (idempotent), not one-off commands.
+- **Ubuntu blocks unprivileged user namespaces** except for programs with an AppArmor profile that allows them. `/etc/apparmor.d/pennyworth-nix-sandbox` names the Nix store's bwrap and Codex's sandbox. A new sandboxing binary from Nix fails with `setting up uid map: Permission denied` until it's added there; never set `kernel.apparmor_restrict_unprivileged_userns=0`.
+- **GitHub uses the server's own key** (`~/.ssh/pennyworth`, authentication and signing). Never copy the laptop's key over to fix a clone or a signature; authorize the server's key for the org's SSO instead.
 
 ### Docker and networking (this host)
 
