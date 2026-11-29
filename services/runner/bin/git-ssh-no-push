@@ -1,10 +1,39 @@
-#!/usr/bin/env bash
-# GIT_SSH_COMMAND for Pennyworth agents: allows fetches (git-upload-pack) and refuses
-# pushes (git-receive-pack). The runner publishes branches itself on the user's "push".
-for a in "$@"; do
-  case "$a" in
-    *git-receive-pack*) echo "push blocked: Pennyworth agents cannot push. Comment \"push\" on the task to publish the branch." >&2; exit 1 ;;
-  esac
-done
-# BatchMode: never ask for a passphrase or password (no askpass dialogs on the desktop).
-exec ssh -o BatchMode=yes "$@"
+#!/usr/bin/env node
+// GIT_SSH_COMMAND for Pennyworth's coding agents (D-86). No job can read the SSH key, so a fetch goes
+// through the runner's git proxy (src/gitproxy.mjs), which runs the real ssh for GitHub fetches only.
+// A push (git-receive-pack) is refused here and there: the runner publishes branches itself.
+import { connect } from "node:net";
+
+const args = process.argv.slice(2);
+// git asks `<cmd> -G <host>` whether this is OpenSSH: yes, so it passes GIT_PROTOCOL (protocol v2).
+if (args.includes("-G")) process.exit(0);
+// git's call: [-o <option>]... [-p <port>] [-4|-6] <user@host> <command>
+let i = 0;
+while (i < args.length && args[i].startsWith("-")) i += ["-o", "-p", "-l", "-i", "-F", "-J"].includes(args[i]) ? 2 : 1;
+const host = String(args[i] ?? "").replace(/^.*@/, "");
+const command = args.slice(i + 1).join(" ");
+const fail = (msg) => {
+  process.stderr.write(`${msg}\n`);
+  process.exit(1);
+};
+if (/git-receive-pack/.test(command)) fail('push blocked: Pennyworth agents cannot push. Use `pennyworth push` or `pennyworth pr`, or ask the user to comment "push".');
+if (!process.env.PENNYWORTH_GIT_PORT) fail("git (pennyworth): fetching from GitHub works inside a task run only");
+
+const sock = connect({ port: Number(process.env.PENNYWORTH_GIT_PORT), host: "127.0.0.1", allowHalfOpen: true });
+sock.on("error", (err) => fail(`git (pennyworth): the runner didn't answer (${err.message})`));
+sock.write(`${JSON.stringify({ token: process.env.PENNYWORTH_REPO_TOKEN ?? "", host, command, protocol: process.env.GIT_PROTOCOL ?? "" })}\n`);
+let head = Buffer.alloc(0);
+const first = (chunk) => {
+  head = Buffer.concat([head, chunk]);
+  const nl = head.indexOf(10);
+  if (nl < 0) return;
+  sock.off("data", first);
+  const line = head.subarray(0, nl).toString("utf8");
+  if (line !== "ok") fail(`git (pennyworth): ${line.replace(/^error: /, "")}`);
+  const rest = head.subarray(nl + 1);
+  if (rest.length) process.stdout.write(rest);
+  sock.pipe(process.stdout);
+  process.stdin.pipe(sock);
+};
+sock.on("data", first);
+sock.on("close", () => process.exit(0));

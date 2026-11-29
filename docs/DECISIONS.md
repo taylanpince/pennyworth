@@ -986,3 +986,20 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
   - **It redeploys with the tools already used by hand:** `docker compose up -d --build` (recreates only what changed), `npm ci` where a host lockfile changed, `paperclip-setup.mjs` when agent config changed, and a runner restart.
   - **Rolled back on a new failure, not on any failure:** the healthcheck's failing checks are compared before and after, so an expired sign-in doesn't block every deploy. A rolled-back commit is never retried; a newer one is. Rollbacks, new example config and changes to the server's setup script become tasks for the user.
 - **Not yet:** a deploy doesn't run a backup first. The hourly one is at most an hour old, and the database isn't rolled back with the code.
+
+## D-86: Jobs hold no credentials
+
+- **Problem:** the runner was meant to be an Engineer's only way to GitHub. Its pushes, PRs and merges are checked against the user's words (D-46, D-70). But the job's sandbox limits writes, not reads, and a job runs as the user. Only the gcloud and AWS sign-ins were hidden (D-48, D-59). On the server (D-84) a live probe on 2026-11-29 showed every coding job could read:
+  - the server's GitHub key (no passphrase), so plain `git push` was possible
+  - gh's full token in `~/.config/gh/hosts.yml`, so the read-only `gh` wrapper could be bypassed with the real gh or curl
+  - every MCP token, the Telegram session and the backup keys in `~/.config/pennyworth`
+  - Paperclip's database and the runner's state
+  - the Docker socket (root on the machine) and the user's systemd bus (`systemd-run --user` starts a process outside the sandbox)
+
+  On the laptop the key had a passphrase and gh's token lived in the keyring, so the gap was mostly hidden there. A prompt-injected agent could have gone around every check.
+- **Decision (the user's):** keep the full gh session and the server's key with the runner, with no personal access tokens, and make them invisible to jobs:
+  - **One hidden list for every job and engine** (`hiddenPaths`): the gcloud and AWS sign-ins, plus `jobHidden`. That covers `~/.ssh`, `~/.config/gh`, `~/.gnupg`, the secrets folder, the `data/` stores, the runner's database and logs, the deploy and Syncthing state, `/run/user/<uid>` and `/run/docker.sock`, plus `sandbox.hidden` from `runner.yaml` (the transcripts folder and vault, whose paths only the user knows). bwrap puts an empty tmpfs over a folder and `/dev/null` over a file; the permissions mode (macOS) denies them.
+  - **The agent's `gh` goes through the runner:** `bin/gh` forwards its arguments to the per-run helper. The runner runs the real gh with the user's login when `ghRefusal` (code, tested) calls it a read, and refuses everything else. It also refuses `repo clone` and `download`, which would make the runner write files.
+  - **The agent's git fetches go through the runner:** `bin/git-ssh-no-push` connects to a loopback proxy, which runs the real ssh for `git-upload-pack` from github.com only and streams git's protocol both ways. A push never gets a connection.
+- **Checked on the server, in a real job sandbox:** every hidden path was empty, Docker and the systemd bus were unreachable, the network worked, a `gh` read and a private-repo fetch worked through the runner, a `gh` write was refused (exit 3), and a push was refused with nothing reaching GitHub.
+- **Not yet:** each job still sees the rest of the home folder: other tasks' workspaces, Claude Code's shared session folder, other jobs' one-hour gcloud tokens, and the engines' own sign-ins (`~/.codex`), which they need. An empty home per job, with only what it needs bound back in, would close that; it's the follow-up.

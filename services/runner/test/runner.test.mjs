@@ -295,26 +295,12 @@ describe("prompts", () => {
 });
 
 describe("gh wrapper", () => {
-  const bin = fileURLToPath(new URL("../bin", import.meta.url));
-  const fake = mkdtempSync(join(tmpdir(), "fake-gh-"));
-  writeFileSync(join(fake, "gh"), '#!/bin/sh\necho "REAL $*"\n');
-  chmodSync(join(fake, "gh"), 0o755);
-  const gh = (...args) => spawnSync(join(bin, "gh"), args, { env: { PATH: `${bin}:${fake}:/run/current-system/sw/bin:/usr/bin:/bin` }, encoding: "utf8" });
-
-  it("forwards read commands", () => {
-    for (const args of [["pr", "view", "12"], ["pr", "diff", "12"], ["issue", "list"], ["run", "view", "1"], ["api", "repos/x/y/pulls"], ["api", "-X", "GET", "user"], ["search", "code", "foo"]]) {
-      const r = gh(...args);
-      assert.equal(r.status, 0, args.join(" "));
-      assert.equal(r.stdout.trim(), `REAL ${args.join(" ")}`);
-    }
-  });
-
-  it("blocks writes", () => {
-    for (const args of [["pr", "create"], ["pr", "merge", "1"], ["pr", "comment", "1", "-b", "x"], ["issue", "create"], ["api", "-X", "POST", "repos/x/y/issues"], ["api", "--method=PATCH", "x"], ["api", "repos/x/y/issues", "-f", "title=x"], ["repo", "delete", "x"], ["release", "create", "v1"], ["auth", "token"]]) {
-      const r = gh(...args);
-      assert.equal(r.status, 3, args.join(" "));
-      assert.match(r.stderr, /blocked/);
-    }
+  // Reads and writes through the runner are in test/credentials.test.mjs (D-86): the wrapper holds no
+  // login and only forwards. Outside a task run there's nothing to forward to.
+  it("refuses outside a task run instead of running gh itself", () => {
+    const r = spawnSync(fileURLToPath(new URL("../bin/gh", import.meta.url)), ["pr", "view", "12"], { env: { PATH: process.env.PATH }, encoding: "utf8" });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /only available inside a task run/);
   });
 });
 

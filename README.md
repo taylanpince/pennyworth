@@ -19,7 +19,7 @@ It is built on [Paperclip](https://github.com/paperclipai/paperclip) (agents, ta
 - **CAD Designer (Charles):** describe a dimensioned hobbyist part and iterate in its chat. Local build123d generates numbered GLB previews, STEP/STL downloads, editable Python source and validation reports. The board previews models with rotation/zoom and saves PNG images. No repository is needed. Host setup: [`scripts/cad/README.md`](scripts/cad/README.md).
 - **Board:** a keyboard-driven task board for your laptop and phone (paired devices only), with the crew, their memory and usage stats a click away.
 
-All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-85) explains every deviation from it.
+All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-86) explains every deviation from it.
 
 ```text
 host (Linux, systemd user services)
@@ -528,6 +528,7 @@ To recover: `docker compose down`, stop the runner (`systemctl --user stop penny
 - Agents run Codex with its read-only sandbox; shell, browser, computer-use and app connectors are disabled, and live web search is never combined with private-data tools. Agents act only through ops-mcp, read-only Google and Slack tools, and Paperclip task updates.
 - No component can send email or Slack messages, or write to Calendar, Drive or Docs. Writes to GitHub (pushes, PRs, merges, comments, issues, reviews), Jira issues (opened, edited, commented on, moved, never deleted), Primer publishing and Slack drafts happen only when you ask, and code checks an Engineer's push, PR, merge and Primer publish against your own words ([D-46](docs/DECISIONS.md)).
 - Engineer jobs read Grafana and Google Cloud with read-only OAuth scopes (Grafana and Google refuse writes themselves), and can't read either gcloud sign-in ([D-48](docs/DECISIONS.md)). They read AWS with read-only roles; an AWS change is one command the runner runs with the write role, on your word, and they can't read either AWS sign-in ([D-59](docs/DECISIONS.md)). Alfred and Engineer jobs read Cloudflare with its read scopes only, so Cloudflare refuses writes itself ([D-64](docs/DECISIONS.md)).
+- Engineer jobs hold no credentials ([D-86](docs/DECISIONS.md)). Their sandbox hides your GitHub key and gh login, Pennyworth's secrets and data, the runner's database, and the Docker and systemd sockets that would lead out of it. Their `gh` and `git fetch` reach GitHub through the runner, which uses your login for reads and refuses writes in code, so the runner is the only way their work reaches GitHub.
 - Source content is untrusted: every agent prompt says so, and model output is schema-validated and escaped before it reaches markdown, so it can't forge markers or headings.
 
 `scripts/verify-security.sh` checks the mechanical parts. Known gaps and trade-offs (rootful Docker, direct MCP delivery to Codex) are in [`docs/DECISIONS.md`](docs/DECISIONS.md).

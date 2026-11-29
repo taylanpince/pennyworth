@@ -119,6 +119,10 @@ sandbox:
   # bwrap on Linux, permissions on macOS (no Bubblewrap there; bwrap is refused). permissions uses recent Codex profiles and avoids nested sandboxes for all engines.
   # credential_isolation: bwrap
   network: true                       # gh, gcloud, Grafana and package registries need it
+  # Hidden from every job besides the built-in list (D-86: GitHub's key and gh login, Pennyworth's
+  # secrets and data, the runner's database, the Docker and systemd sockets): private folders of
+  # your own the runner can't know about, such as the transcripts folder and the vault.
+  # hidden: [~/Documents/transcripts, ~/obsidian]
   # Writable besides the task worktree (build caches); everything else is read-only to the agent.
   extra_writable_roots:
     - ~/.cache

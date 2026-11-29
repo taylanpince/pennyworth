@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -12,7 +12,7 @@ const expand = (p) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
 function permissionProfile(cfg, worktree, stateRoots, network, native = false) {
   const filesystem = { ":root": "read", ":slash_tmp": "write", ":tmpdir": "write" };
   const roots = [worktree, ...stateRoots, ...(cfg.sandbox?.extra_writable_roots ?? []).map(expand)];
-  const hidden = [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? [])];
+  const hidden = hiddenPaths(cfg);
   for (const root of roots) {
     if (hidden.some((d) => root === d || root.startsWith(`${d}/`))) throw new Error("A sandbox writable root overlaps a hidden credential directory");
     filesystem[root] = "write";
@@ -134,15 +134,19 @@ export function privateReads(cfg) {
   }));
 }
 
+/** What no job may read: the gcloud and AWS sign-ins (D-48, D-59), and the rest of cfg.jobHidden (D-86). */
+export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? []), ...(cfg.jobHidden ?? [])];
+
 /**
- * The whole run under bwrap with an empty tmpfs over the gcloud and AWS sign-ins (cfg.gcp.hidden,
- * cfg.aws.hidden): the sandbox limits writes, not reads, and gcloud and aws would otherwise pick up the
- * user's own credentials, or Pennyworth's sign-in that can reach the write roles (D-59).
+ * The whole run under bwrap with hiddenPaths(cfg) emptied: the sandbox limits writes, not reads. A
+ * directory gets an empty tmpfs; a file or socket (Docker's, the runner's database) gets /dev/null
+ * over it, since /run itself can't go (DNS lives there).
  */
-function hiding(cfg, argv) {
+export function hiding(cfg, argv) {
   if (cfg.sandbox?.credential_isolation === "permissions") return argv;
-  const dirs = [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? [])].filter((d) => existsSync(d));
-  return dirs.length ? ["bwrap", "--dev-bind", "/", "/", ...dirs.flatMap((d) => ["--tmpfs", d]), "--die-with-parent", "--", ...argv] : argv;
+  const paths = hiddenPaths(cfg).filter((d) => existsSync(d));
+  const binds = paths.flatMap((d) => (statSync(d).isDirectory() ? ["--tmpfs", d] : ["--ro-bind", "/dev/null", d]));
+  return paths.length ? ["bwrap", "--dev-bind", "/", "/", ...binds, "--die-with-parent", "--", ...argv] : argv;
 }
 
 /**

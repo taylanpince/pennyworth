@@ -117,6 +117,24 @@ export function loadConfig() {
       // Hidden from every job, like the gcloud sign-ins: the user's own AWS sign-in, and Pennyworth's.
       hidden: [join(homedir(), ".aws"), awsHome],
     },
+    // Hidden from every job too (D-86): the sandbox limits writes, not reads, so every credential the
+    // runner uses for the agent (GitHub's key and gh login, Pennyworth's secrets) would be the agent's
+    // too. Also Pennyworth's private data, and the sockets that lead out of the sandbox: Docker's is
+    // root on this machine, and the user's systemd bus starts processes outside it. Plus `sandbox.hidden`.
+    jobHidden: [
+      join(homedir(), ".ssh"),
+      join(homedir(), ".config/gh"),
+      join(homedir(), ".gnupg"),
+      secrets,
+      ...["paperclip", "board", "ops-mcp", "whatsapp"].map((d) => join(REPO_ROOT, "data", d)),
+      ...["state.sqlite", "state.sqlite-wal", "state.sqlite-shm", "logs"].map((f) => join(expand(cfg.state_dir ?? "~/.local/state/pennyworth-runner"), f)),
+      join(homedir(), ".local/state/pennyworth-deploy"),
+      join(homedir(), ".local/state/syncthing"),
+      join(homedir(), ".config/syncthing"),
+      `/run/user/${process.getuid?.() ?? 0}`,
+      "/run/docker.sock",
+      ...(cfg.sandbox?.hidden ?? []).map(expand),
+    ],
     workDir: expand(cfg.work_dir ?? "~/pennyworth"),
     stateDir: expand(cfg.state_dir ?? "~/.local/state/pennyworth-runner"),
     devshells: { ...cfg.devshells, flake: expand(cfg.devshells.flake) },
