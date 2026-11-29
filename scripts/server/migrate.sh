@@ -97,42 +97,74 @@ seed() {
   skip_repos > "$repo/data/.migrate-skip"
   echo "$(wc -l < "$repo/data/.migrate-tasks") workspaces, $(wc -l < "$repo/data/.migrate-skip") repositories left to the runner to clone again"
   sed 's|$|/|' "$repo/data/.migrate-tasks" > "$repo/data/.migrate-tasks.rsync"
+  touch "$repo/data/.migrate-seeded.next"   # cutover re-sends what changed after this
   copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r "${workspace_excludes[@]}" \
     "$work_dir/tasks/" "$dest:$work_dir/tasks/"
+  mv "$repo/data/.migrate-seeded.next" "$repo/data/.migrate-seeded"
+}
+
+# What the cutover sends of the workspaces: whole workspaces new to the server (.migrate-new),
+# and in the rest only the files changed since the last seed's copy began (.migrate-changed). A
+# local find takes seconds; rsync comparing ~450,000 files over a home uplink took far longer.
+# Files deleted here since the seed stay on the server (a removed file shows as untracked there).
+changed_files() {
+  local on_server ws skip
+  on_server="$(remote "ls '$work_dir/tasks' 2>/dev/null" || true)"
+  : > "$repo/data/.migrate-new"; : > "$repo/data/.migrate-changed"
+  while read -r ws; do
+    if ! grep -qxF "$ws" <<< "$on_server"; then echo "$ws/" >> "$repo/data/.migrate-new"; continue; fi
+    (cd "$work_dir/tasks" && find "$ws" \( -name node_modules -o -name target -o -name .venv -o -name __pycache__ \
+      -o -path "*/.cache/gocache" -o -path "*/.cache/gopath" -o -path "*/.cache/pnpm-store" \) -prune \
+      -o -newer "$repo/data/.migrate-seeded" -print) >> "$repo/data/.migrate-changed"
+  done < "$repo/data/.migrate-tasks"
+  # Repositories left to the runner to clone again stay out (a listed file isn't caught by an exclude).
+  while read -r skip; do
+    grep -v -F "${skip#/}" "$repo/data/.migrate-changed" > "$repo/data/.migrate-changed.tmp" || true
+    mv "$repo/data/.migrate-changed.tmp" "$repo/data/.migrate-changed"
+  done < "$repo/data/.migrate-skip"
 }
 
 cutover() {
   preflight
-  [ -f "$repo/data/.migrate-tasks" ] || { echo "error: run seed first" >&2; exit 1; }
-  say "Stopping Pennyworth here"
-  systemctl --user stop pennyworth-runner pennyworth-transcripts.path pennyworth-backup.timer 2>/dev/null || true
-  "$repo/scripts/backup.sh" --offsite || echo "warning: the last backup from here failed; continuing" >&2
-  docker compose down
-
-  say "Live state: data (newest Paperclip dump only), secrets, runner state"
-  local backups="data/paperclip/instances/default/data/backups"
-  copy --exclude "/$backups/" "$repo/data/" "$dest:$repo/data/"
-  newest="$(ls -t "$repo/$backups" 2>/dev/null | head -1 || true)"
-  [ -n "$newest" ] && copy "$repo/$backups/$newest" "$dest:$repo/$backups/"
-  copy --exclude /telegram.d27-backup/ "$secrets/" "$dest:$secrets/"
-  copy "$runner_state/" "$dest:$runner_state/"
-  say "Workspaces again (what changed since seed)"
+  [ -f "$repo/data/.migrate-seeded" ] || { echo "error: run seed first" >&2; exit 1; }
+  say "Coding jobs pause: the runner stops first; the scouts, the board and Alfred keep running here"
+  systemctl --user stop pennyworth-runner
+  say "Workspaces changed since the seed, and the runner's state"
+  task_dirs > "$repo/data/.migrate-tasks"
   skip_repos > "$repo/data/.migrate-skip"
-  sed 's|$|/|' "$repo/data/.migrate-tasks" > "$repo/data/.migrate-tasks.rsync"
-  copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r "${workspace_excludes[@]}" \
+  changed_files
+  echo "$(wc -l < "$repo/data/.migrate-new") new workspaces, $(wc -l < "$repo/data/.migrate-changed") changed files elsewhere"
+  [ -s "$repo/data/.migrate-new" ] && copy_live --files-from="$repo/data/.migrate-new" -r "${workspace_excludes[@]}" \
     "$work_dir/tasks/" "$dest:$work_dir/tasks/"
+  [ -s "$repo/data/.migrate-changed" ] && copy_live --files-from="$repo/data/.migrate-changed" --dirs \
+    "$work_dir/tasks/" "$dest:$work_dir/tasks/"
+  copy "$runner_state/" "$dest:$runner_state/"
+
+  say "Checkout, and the images built there before anything stops"
   copy --exclude /data/ --exclude /backups/ --exclude node_modules/ "$repo/" "$dest:$repo/"
   remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error"   # the runner runs on the host
-
-  say "The board's LAN listener: loopback only, behind tailscale serve"
+  # The board's LAN listener: loopback only, behind tailscale serve.
   remote "cd '$repo' && sed -i \
     -e 's|^BOARD_LAN_CLIENTS=.*|BOARD_LAN_CLIENTS=10.231.1.1/32|' \
     -e 's|^BOARD_LAN_BIND=.*|BOARD_LAN_BIND=127.0.0.1|' \
     -e 's|^BOARD_LAN_HOSTS=.*|BOARD_LAN_HOSTS=$server.$tailnet|' \
     -e 's|^BOARD_LAN_URL=.*|BOARD_LAN_URL=https://$server.$tailnet|' .env && grep ^BOARD_LAN .env"
+  remote "cd '$repo' && docker compose build --quiet"
+
+  say "Stopping the rest here (downtime starts)"
+  systemctl --user stop pennyworth-transcripts.path pennyworth-backup.timer 2>/dev/null || true
+  "$repo/scripts/backup.sh" --offsite || echo "warning: the last backup from here failed; continuing" >&2
+  docker compose down
+
+  say "Live state: data (newest Paperclip dump only), secrets"
+  local backups="data/paperclip/instances/default/data/backups"
+  copy --exclude "/$backups/" --exclude /.migrate-tasks.rsync "$repo/data/" "$dest:$repo/data/"
+  newest="$(ls -t "$repo/$backups" 2>/dev/null | head -1 || true)"
+  [ -n "$newest" ] && copy "$repo/$backups/$newest" "$dest:$repo/$backups/"
+  copy --exclude /telegram.d27-backup/ "$secrets/" "$dest:$secrets/"
 
   say "Starting Pennyworth on $server"
-  remote "cd '$repo' && docker compose up -d --build"
+  remote "cd '$repo' && docker compose up -d"
   remote "systemctl --user daemon-reload && systemctl --user enable --now pennyworth-runner pennyworth-transcripts.path pennyworth-backup.timer"
   echo
   echo "Done here. Next: scripts/healthcheck.sh and scripts/verify-security.sh on $server,"
