@@ -288,8 +288,34 @@ ProtectSystem=strict
 ProtectHome=read-only
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 EOF
+  # Deploys from origin/master once CI passed (scripts/server/deploy.sh, D-85). Enabled on purpose,
+  # never by this script: it runs whatever lands on master.
+  cat > "$dir/pennyworth-deploy.service" <<EOF
+[Unit]
+Description=Pennyworth: deploy what's new on origin/master
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$repo
+ExecStart=$repo/scripts/server/deploy.sh
+Environment=$path
+TimeoutStartSec=30min
+EOF
+  cat > "$dir/pennyworth-deploy.timer" <<'EOF'
+[Unit]
+Description=Pennyworth: look for a deploy every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
+EOF
   chown "$user:users" "$dir"/pennyworth-*
   echo "units installed; once Pennyworth is set up, as $user: systemctl --user enable --now pennyworth-runner pennyworth-transcripts.path pennyworth-backup.timer"
+  echo "and to deploy from origin/master: systemctl --user enable --now pennyworth-deploy.timer"
 }
 
 case "${1:-}" in
