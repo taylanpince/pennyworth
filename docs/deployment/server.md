@@ -1,8 +1,9 @@
 # Pennyworth on its own server
 
-Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server (AX41, Ubuntu 26.04 LTS) today, and maybe the home PC later, set up the same way by `scripts/server/provision-ubuntu.sh`. The laptop is a client:
-- the board and Paperclip stay at `127.0.0.1:3120` and `:3100` through an SSH tunnel
+Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server (AX41, Ubuntu 26.04 LTS) today, and maybe the home PC later, set up the same way by `scripts/server/provision-ubuntu.sh`. The laptop is a client, like the phone:
+- the board is `https://pennyworth.<tailnet>.ts.net` (`tailscale serve`), for paired devices only; the laptop's `/etc/hosts` names it (`modules/networking.nix`), because WARP's DNS doesn't resolve tailnet names
 - transcripts sync to the server
+- the board's loopback-only actions (pairing a device, a proxy's Connect/Reconnect, whose OAuth callbacks are `127.0.0.1:3120`) go through an SSH forward opened when needed: `ssh -N -L 3120:127.0.0.1:3120 taylan@pennyworth`, then `http://127.0.0.1:3120`
 
 ## What's where
 
@@ -24,7 +25,7 @@ Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server
   The passphrase is in that laptop file (0600) and in the password manager, nowhere else. Security updates install themselves but never reboot (`/etc/apt/apt.conf.d/52pennyworth`): reboot by hand, then unlock.
 - **Access:** SSH by key only. On the laptop, `~/.ssh/config` maps `pennyworth` to its tailnet address with `HostKeyAlias pennyworth`, because WARP's DNS doesn't resolve tailnet names.
   - root takes the laptop's key.
-  - taylan takes the laptop's key, plus the tunnel key, which can forward 3120 and 3100 and do nothing else. Both are in `/etc/ssh/authorized_keys/taylan`, so they work while `/home` is locked.
+  - taylan takes the laptop's key, in `/etc/ssh/authorized_keys/taylan`, so it works while `/home` is locked. Local forwards are allowed (`AllowTcpForwarding local`) for the board's loopback-only actions.
   - taylan has no sudo: the runner and every job run as taylan.
   - ufw allows nothing in except the tailnet and Tailscale's UDP port, plus port 22 until `PUBLIC_SSH=0`.
 - **Docker's published ports bypass ufw.** Every port in `compose.yaml` stays on 127.0.0.1, `BOARD_LAN_BIND` included. The phone reaches the board through `tailscale serve`.
@@ -85,7 +86,7 @@ Pennyworth runs on a machine that's always on (D-84): a Hetzner dedicated server
    - Add each device to the other by its tailnet address (`tcp://pennyworth:22000`, `tcp://bloomware:22000`).
    - Share `~/Documents/transcripts` both ways as `pennyworth-transcripts`.
    - The server's Syncthing is Ubuntu's (`systemctl --user enable --now syncthing`), configured with `syncthing cli`. The laptop's is in `pennyworth-client.nix`.
-7. Phone: pair again at `https://pennyworth.<tailnet>.ts.net`, using **Phone** on the laptop's board (the tunnel makes it the laptop's loopback, as before), and add it to the Home Screen again.
+7. Laptop and phone: open the SSH forward, click **Phone** on `http://127.0.0.1:3120`, and pair each at `https://pennyworth.<tailnet>.ts.net` (on the phone, add it to the Home Screen again).
 
 Two installs must never run at once: two runners race on one Paperclip, and Atlassian's rotating refresh tokens break the other install's sign-in.
 

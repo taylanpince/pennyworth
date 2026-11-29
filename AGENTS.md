@@ -5,7 +5,7 @@ Guidance for coding agents working on **Pennyworth**, a personal executive assis
 ## System map
 
 ```text
-host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is a client through an SSH tunnel, D-84)
+host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is a client like the phone, D-84)
 ├── pennyworth-runner (systemd --user, node, runs AS THE USER)   services/runner/
 │     polls Paperclip: engineer tasks → Codex/Claude Code/OpenRouter jobs in per-task workspaces under ~/pennyworth/tasks (D-41);
 │                      what a job makes for others (Primer document, .pennyworth/out/) is attached to its task (D-54),
@@ -157,7 +157,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 ### The server (D-84)
 
-- **Pennyworth runs on `pennyworth`, not the laptop.** The commands above run there, as taylan over the tailnet (`ssh taylan@pennyworth`). The laptop's `127.0.0.1:3120`/`:3100` are an SSH tunnel to it (`pennyworth-tunnel`). Runbook: `docs/deployment/server.md`.
+- **Pennyworth runs on `pennyworth`, not the laptop.** The commands above run there, as taylan over the tailnet (`ssh taylan@pennyworth`). The laptop is a client like the phone: the board is `https://pennyworth.taila10490.ts.net`, and nothing listens on its loopback; for the board's loopback-only actions (pairing, Connect), open `ssh -N -L 3120:127.0.0.1:3120 taylan@pennyworth`. Runbook: `docs/deployment/server.md`.
 - **Never run Pennyworth on two machines at once.** Two runners race on one Paperclip, and Atlassian's rotating refresh tokens break the other install's sign-in. The laptop's units (`nixos/home/pennyworth.nix`) go when the server's (`provision-ubuntu.sh units`) are enabled.
 - **`/home` is locked after every reboot** and nothing runs until `pennyworth-unlock`. Docker and taylan's user manager require the mount, so a stack never starts on an empty home. Don't add a key file or a crypttab entry: a crypttab entry made boot wait forever for a passphrase.
 - **Docker's published ports bypass the host firewall.** Every port in `compose.yaml` must stay on 127.0.0.1, and `BOARD_LAN_BIND` with them; the phone reaches the board through `tailscale serve`.

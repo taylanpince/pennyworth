@@ -16,7 +16,6 @@ umask 022
 user=taylan
 uid=1000
 laptop_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP/XYgbmJowZtk46VVLpAaEb2XKPL5/tdmQuCjk6dyqC taylanpince@gmail.com"
-tunnel_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOWyNJwrHw98BYvJ58BUc2lLygapj7LF9KiYWyMiEg+K pennyworth-tunnel@bloomware"
 # Public SSH stays open until Tailscale is up; then run with PUBLIC_SSH=0.
 public_ssh="${PUBLIC_SSH:-1}"
 # The tools the units run with: node 24, restic and gh from nixpkgs, as on the laptop.
@@ -94,10 +93,7 @@ EOF
 
   say "SSH: keys only; taylan's keys outside /home, so they work while it's locked"
   mkdir -p /etc/ssh/authorized_keys
-  {
-    echo "$laptop_key"
-    echo "restrict,port-forwarding,permitopen=\"127.0.0.1:3120\",permitopen=\"127.0.0.1:3100\",command=\"/bin/false\" $tunnel_key"
-  } > "/etc/ssh/authorized_keys/$user"
+  echo "$laptop_key" > "/etc/ssh/authorized_keys/$user"
   chmod 644 "/etc/ssh/authorized_keys/$user"
   cat > /etc/ssh/sshd_config.d/10-pennyworth.conf <<'EOF'
 AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys/%u
