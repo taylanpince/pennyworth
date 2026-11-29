@@ -4,7 +4,7 @@
 
 # Pennyworth
 
-A local-first personal executive assistant. It runs on your own machine, reads your meetings, calendar, Slack and labelled email, and turns them into meeting notes in Obsidian and a single task list you work from a board. It also does research and drafting on request, and runs coding jobs in your repositories when you ask in plain words.
+A personal executive assistant you host yourself. It runs on a server you control (always on, and reachable only from your own devices over Tailscale) or on your own computer, reads your meetings, calendar, Slack and labelled email, and turns them into meeting notes in Obsidian and a single task list you work from a board. It also does research and drafting on request, and runs coding jobs in your repositories when you ask in plain words.
 
 It is built on [Paperclip](https://github.com/paperclipai/paperclip) (agents, tasks, routines) with Codex agents, Obsidian as long-term memory, and small deterministic services in between. It was built for one person's workflow and is opinionated about it: read-only access to every source, nothing is ever sent on your behalf, and judgement stays in agents while matching, routing, writing and deduplication stay in code.
 
@@ -17,9 +17,9 @@ It is built on [Paperclip](https://github.com/paperclipai/paperclip) (agents, ta
 - **Coding jobs:** assign a task to an Engineer and say what you want. Codex, Claude Code or an OpenRouter model works in the task's own workspace, as you: several repositories, several branches and stacked branches in one task, and nothing is pushed until you say `push` or `pr`.
 - **Memory:** say "remember…" in a comment and the agents keep it: rules for everyone, lessons per crew member, and past tasks to search. Agents may propose a memory; you accept it on the board. Nothing is remembered on an agent's own initiative.
 - **CAD Designer (Charles):** describe a dimensioned hobbyist part and iterate in its chat. Local build123d generates numbered GLB previews, STEP/STL downloads, editable Python source and validation reports. The board previews models with rotation/zoom and saves PNG images. No repository is needed. Host setup: [`scripts/cad/README.md`](scripts/cad/README.md).
-- **Board:** a keyboard-driven task board on localhost, also usable from a paired phone at home, with the crew, their memory and usage stats a click away.
+- **Board:** a keyboard-driven task board for your laptop and phone (paired devices only), with the crew, their memory and usage stats a click away.
 
-All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-62) explains every deviation from it.
+All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-84) explains every deviation from it.
 
 ```text
 host (Linux, systemd user services)
@@ -48,6 +48,7 @@ services/paperclip-tasks-mcp   stdio bridge, mounted into paperclip, for agents'
 
 ## Requirements
 
+- A machine that's always on. A server of your own is the recommended home: [Deploying on a server](#deploying-on-a-server) sets one up from scratch (Ubuntu 26.04 LTS, Tailscale). Running it on your laptop works too, but stops whenever the laptop sleeps.
 - Linux with systemd user services, and Docker with Compose. NixOS is what it's developed on; [`nix/`](nix/) has opt-in modules, and plain unit files work too.
 - Node.js 24 on the host (scripts and the runner).
 - A ChatGPT account for Codex (the Paperclip agents).
@@ -55,7 +56,99 @@ services/paperclip-tasks-mcp   stdio bridge, mounted into paperclip, for agents'
 - A Google Workspace account where you can create an OAuth client.
 - Optional: Slack (a public OAuth client registered for your workspace), `gh` and Codex/Claude Code/opencode on the host for coding jobs, an OpenRouter key, Tailscale for the board away from home.
 
+## Deploying on a server
+
+This is the recommended setup: Pennyworth on a server of your own, running around the clock. Nothing on it is reachable from the internet; your laptop and phone use the board over [Tailscale](https://tailscale.com), as paired devices. Secrets and data live on an encrypted partition that you unlock after each reboot ([D-84](docs/DECISIONS.md), details in [`docs/deployment/server.md`](docs/deployment/server.md)).
+
+1. **Get a server.** Any x86-64 machine you control that runs Ubuntu 26.04 LTS:
+   - about 8 cores and 32 to 64 GB of RAM, since coding jobs compile while Paperclip and a dozen services run
+   - about 500 GB of disk, mirrored across two disks if it's a dedicated server
+   - `/home` on a partition of its own, so it can be encrypted
+
+   It was built on a Hetzner AX41: 6 cores, 64 GB and 2 × 512 GB NVMe, for about €70 a month. On Hetzner, boot the rescue system and install with `installimage`:
+
+   ```text
+   SWRAID 1
+   SWRAIDLEVEL 1
+   PART /boot ext4 1024M
+   PART / ext4 160G
+   PART /home ext4 all
+   IMAGE /root/images/Ubuntu-2604-resolute-amd64-base.tar.zst
+   ```
+
+   Before your first login, compare the server's SSH host key fingerprint with the one your provider shows.
+
+2. **Provision it.** From your laptop, with the account Pennyworth will run as:
+
+   ```sh
+   scp scripts/server/provision-ubuntu.sh root@<server>:
+   ssh root@<server> "PENNYWORTH_USER=you PENNYWORTH_SSH_KEY='$(cat ~/.ssh/id_ed25519.pub)' PENNYWORTH_TZ=Europe/Madrid bash provision-ubuntu.sh system"
+   ```
+
+   It installs Docker, Tailscale, Nix (for the coding jobs' toolchains) and automatic security updates, then sets up the rest:
+   - a firewall that lets nothing in but Tailscale (and SSH, until step 3)
+   - SSH with keys only
+   - your account, with no sudo
+   - an AppArmor rule so the job sandbox works
+
+   The settings are kept in `/etc/pennyworth/provision.env`, so later runs need none of them. Then encrypt `/home`. Keep the passphrase on your laptop and in your password manager:
+
+   ```sh
+   mkdir -p ~/.config/pennyworth-server && (umask 077; openssl rand -base64 30 > ~/.config/pennyworth-server/luks-passphrase)
+   ssh root@<server> bash provision-ubuntu.sh home < ~/.config/pennyworth-server/luks-passphrase
+   ssh root@<server> pennyworth-unlock < ~/.config/pennyworth-server/luks-passphrase
+   ssh root@<server> bash provision-ubuntu.sh units
+   ```
+
+   After every reboot, nothing runs until you unlock again with the same `pennyworth-unlock` line. Security updates never reboot the server on their own.
+
+3. **Put it on your tailnet and close it to the internet.** As root on the server:
+
+   ```sh
+   tailscale up --hostname pennyworth      # approve the machine in Tailscale
+   tailscale set --accept-dns=false        # the tailnet's DNS can break the server's own lookups
+   tailscale serve --bg --https=443 http://127.0.0.1:80
+   PUBLIC_SSH=0 bash provision-ubuntu.sh system
+   ```
+
+   Give the server a firewall at your provider too, one that drops new inbound connections. From now on, use `ssh you@pennyworth`.
+
+4. **GitHub, for coding jobs (optional).** As your account on the server:
+   - `ssh-keygen -t ed25519 -f ~/.ssh/pennyworth`, and point `~/.ssh/config` at it for `github.com`.
+   - Add it on GitHub as both an authentication key and a signing key, and authorize it for any organization that uses SSO.
+   - Set your git name and email, `gpg.format ssh`, `user.signingkey ~/.ssh/pennyworth` and `commit.gpgsign true`.
+   - Run `gh auth login`.
+
+   The server's own key means revoking it never touches your laptop's.
+
+5. **Install Pennyworth** as your account on the server. Clone the repository to `~/pennyworth` (or the `PENNYWORTH_REPO` you set), run `npm ci --prefix services/runner` and `npm ci --prefix services/ops-mcp`, then follow [Setup](#setup) with these differences:
+   - In `.env`, set:
+     - `BOARD_LAN_BIND=127.0.0.1`
+     - `BOARD_LAN_PORT=80`
+     - `BOARD_LAN_CLIENTS=10.231.1.1/32`
+     - `BOARD_LAN_HOSTS=pennyworth.<tailnet>.ts.net`
+     - `BOARD_LAN_URL=https://pennyworth.<tailnet>.ts.net`
+
+     Keep every published port on 127.0.0.1: Docker's ports bypass the server's firewall.
+   - The runner, transcript watcher and backup units are already written. Skip the unit files in Setup, and when you reach step 7 enable them with `systemctl --user enable --now pennyworth-runner pennyworth-transcripts.path pennyworth-backup.timer`.
+   - Coding jobs need Codex, Claude Code or opencode, plus bubblewrap. Either point `devshells.flake` in `config/runner.yaml` at a Nix flake with an `llm` devshell that provides them, or use the setup without Nix in [`docs/deployment/instances.md`](docs/deployment/instances.md).
+
+6. **Sign-ins that open a browser** come back to a port on the server. Forward that port from your laptop while you sign in:
+
+   | Sign-in | Forward | Then |
+   |---|---|---|
+   | The board: pairing devices, and Connect or Reconnect (Google, Glean, Grafana, ClickHouse, Cloudflare, Buildkite, Jira) | `ssh -N -L 3120:127.0.0.1:3120 you@pennyworth` | open <http://127.0.0.1:3120> |
+   | Google, the first time | `ssh -N -L 8765:127.0.0.1:8765 you@pennyworth` | `GOOGLE_AUTH_PORT=8765 scripts/google-auth.sh …` on the server |
+   | Slack | `ssh -N -L 3118:127.0.0.1:3118 you@pennyworth` | `scripts/slack-auth.sh` on the server |
+   | Primer | `ssh -N -L 3133:127.0.0.1:3133 you@pennyworth` | `scripts/primer-auth.sh` on the server |
+
+   Codex, Claude Code, Google Cloud, AWS and GitHub sign in with device codes from **Settings**, so they need no forward.
+
+7. **Use it from your laptop and phone.** Open `https://pennyworth.<tailnet>.ts.net` with Tailscale on. To pair each device, click **Phone** on the forwarded board (step 6). If your laptop's DNS doesn't resolve tailnet names (Cloudflare WARP, for one), add the server's tailnet address and that name to `/etc/hosts`. If you record meetings on your laptop, sync its transcripts folder to the server's, for example with Syncthing over the tailnet.
+
 ## Setup
+
+On a server, finish [Deploying on a server](#deploying-on-a-server) steps 1 to 4 first, and run what follows there, as your account.
 
 1. **Configure.** `cp .env.example .env` and set the host paths: secrets directory, transcripts folder, vault and the vault folders Pennyworth may see. Then:
 
@@ -207,7 +300,7 @@ When agents work on one of your tasks, they show on its card as portraits with a
 
 **Crew** (key `a`) shows who is working on what: a tile for each crew member (Alfred, Ursula, Ada, Linus, Whit, Grace) with their role with the tasks they're on now, their queue and what they finished in the last 12 hours, then the background agents' runs (scans on request). On the board itself, a card an agent is working on carries a pulsing badge with the agent and elapsed time ("Assistant · 3m", "Codex · 12m"), or "Engineer queued". The status *In progress* alone doesn't mean anything is running.
 
-**Settings** (the gear at the top right) lists every connection: who it's signed in as, whether it works, and how to connect or reconnect it ([D-65](docs/DECISIONS.md)). Everything reconnects from there ([D-66](docs/DECISIONS.md)): Google, Slack, Telegram, Glean, Grafana, ClickHouse, Cloudflare and Primer sign in on the board; for Google Cloud, AWS, GitHub, Codex, Claude Code and OpenRouter, the runner starts the tool's own sign-in on the laptop and Settings shows the link and code (or a box for the code you get back), so it works from your phone too. The runner checks the laptop's sign-ins every 15 minutes (**Check now** for sooner); each card keeps the terminal command as a fallback. A connection banner you want to deal with later has **Hide**: it stays hidden until that connection's state changes ([D-67](docs/DECISIONS.md)).
+**Settings** (the gear at the top right) lists every connection: who it's signed in as, whether it works, and how to connect or reconnect it ([D-65](docs/DECISIONS.md)). Everything reconnects from there ([D-66](docs/DECISIONS.md)): Google, Slack, Telegram, Glean, Grafana, ClickHouse, Cloudflare and Primer sign in on the board; for Google Cloud, AWS, GitHub, Codex, Claude Code and OpenRouter, the runner starts the tool's own sign-in on the host and Settings shows the link and code (or a box for the code you get back), so it works from your phone too. The runner checks the host's sign-ins every 15 minutes (**Check now** for sooner); each card keeps the terminal command as a fallback. A connection banner you want to deal with later has **Hide**: it stays hidden until that connection's state changes ([D-67](docs/DECISIONS.md)).
 
 **Memory** is what the agents have learned ([D-61](docs/DECISIONS.md)), with a count of proposals waiting in the top bar. Proposals come first: accept, edit then accept, or reject, each with the agent's reason and the task it came from. Then **Everyone** (rules every agent gets) and a section per crew member, where you can edit, pin, mark private (never sent to OpenRouter), archive or delete. A meter shows how much of each agent's budget is used, and memories past it are marked "left out". **Past tasks** at the bottom are searchable. To add a memory, ask in a comment ("remember that…", "from now on…"). A memory only becomes active on your own words; anything an agent suggests waits here.
 
@@ -224,6 +317,8 @@ Keyboard: `j`/`k` and `h`/`l` (or arrows) to move, `Enter` to open, `e` done, `1
 - Both also work in plain words in a comment: "bring this back next Tuesday", "make this repeat every Monday at 8".
 
 Bucket and rank live in the board's own SQLite (`data/board/`); everything else is the Paperclip task. The board acts as you with a board key that stays in the container, listens on 127.0.0.1 only, and refuses other host names and cross-site requests.
+
+On a server, the board is already set up for your devices ([Deploying on a server](#deploying-on-a-server), steps 5 and 7). The two setups below are for an install on your own computer.
 
 **On your phone, at home:** set `BOARD_LAN_CLIENTS` to your home subnet (e.g. `192.168.1.0/24`), `BOARD_LAN_BIND=0.0.0.0` and `BOARD_LAN_PORT=80` in `.env`, then `docker compose up -d board`. Click **Phone** on the laptop's board and enter the code shown at http://pennyworth.local on the phone (or scan the QR code). Only paired devices get in; remove them in the same panel. The name is published over mDNS by [`nix/board-mdns.nix`](nix/board-mdns.nix) while you're on the home Wi-Fi. It's plain HTTP, so only enable it on networks you trust. Some VPN firewalls block LAN traffic while connected.
 

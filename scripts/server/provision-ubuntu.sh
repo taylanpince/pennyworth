@@ -3,19 +3,37 @@
 # safe to run again.
 #
 #   provision-ubuntu.sh system          packages, Docker, Nix, Tailscale, firewall, SSH, user
-#   provision-ubuntu.sh home < pass     turn the /home RAID into LUKS (only while it's empty)
-#   provision-ubuntu.sh units           taylan's Pennyworth units (installed, not enabled)
+#   provision-ubuntu.sh home < pass     turn the /home partition into LUKS (only while it's empty)
+#   provision-ubuntu.sh units           the user's Pennyworth units (installed, not enabled)
 #
-# Same user, uid, gid and paths as the laptop (taylan, 1000, users/100, /home/taylan), so the
-# checkout, .env and config/*.yaml carry over unchanged. taylan gets no sudo: the runner and
-# every job run as taylan. /home is never unlocked at boot (pennyworth-unlock does it), and
-# Docker and taylan's user manager require it, so nothing ever starts on an empty home.
+# Settings, from the environment on the first run and kept in /etc/pennyworth/provision.env
+# (no secrets) so later runs need none:
+#   PENNYWORTH_USER         the account Pennyworth runs as (required)
+#   PENNYWORTH_SSH_KEY      the public key that may log in as that account (required)
+#   PENNYWORTH_TZ           time zone, e.g. Europe/Madrid (default UTC)
+#   PENNYWORTH_UID          default 1000, PUID in .env
+#   PENNYWORTH_REPO         the checkout (default /home/<user>/pennyworth)
+#   PENNYWORTH_TRANSCRIPTS  the transcripts folder (default /home/<user>/Documents/transcripts)
+#
+# The user gets no sudo: the runner and every job run as it. /home is never unlocked at boot
+# (pennyworth-unlock does it), and Docker and the user's services require it, so nothing ever
+# starts on an empty home.
 set -euo pipefail
 umask 022
 
-user=taylan
-uid=1000
-laptop_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP/XYgbmJowZtk46VVLpAaEb2XKPL5/tdmQuCjk6dyqC taylanpince@gmail.com"
+conf=/etc/pennyworth/provision.env
+if [ -f "$conf" ]; then
+  # Values from the environment win; the file fills in the rest.
+  while IFS='=' read -r k v; do
+    case "$k" in PENNYWORTH_*) [ -n "${!k:-}" ] || eval "$k=$v" ;; esac
+  done < "$conf"
+fi
+user="${PENNYWORTH_USER:?set PENNYWORTH_USER (the account Pennyworth runs as)}"
+ssh_key="${PENNYWORTH_SSH_KEY:?set PENNYWORTH_SSH_KEY (the public key that may log in)}"
+tz="${PENNYWORTH_TZ:-UTC}"
+uid="${PENNYWORTH_UID:-1000}"
+repo="${PENNYWORTH_REPO:-/home/$user/pennyworth}"
+transcripts="${PENNYWORTH_TRANSCRIPTS:-/home/$user/Documents/transcripts}"
 # Public SSH stays open until Tailscale is up; then run with PUBLIC_SSH=0.
 public_ssh="${PUBLIC_SSH:-1}"
 # The tools the units run with: node 24, restic and gh from nixpkgs, as on the laptop.
@@ -48,7 +66,15 @@ system() {
   apt-get install -yq --no-install-recommends \
     ca-certificates curl gnupg git rsync sqlite3 jq xz-utils cryptsetup ufw apparmor apparmor-utils \
     unattended-upgrades syncthing git-lfs htop tmux
-  timedatectl set-timezone Europe/Madrid
+  mkdir -p "$(dirname "$conf")"
+  for k in PENNYWORTH_USER PENNYWORTH_SSH_KEY PENNYWORTH_TZ PENNYWORTH_UID PENNYWORTH_REPO PENNYWORTH_TRANSCRIPTS; do
+    case "$k" in
+      PENNYWORTH_USER) v="$user" ;; PENNYWORTH_SSH_KEY) v="$ssh_key" ;; PENNYWORTH_TZ) v="$tz" ;;
+      PENNYWORTH_UID) v="$uid" ;; PENNYWORTH_REPO) v="$repo" ;; PENNYWORTH_TRANSCRIPTS) v="$transcripts" ;;
+    esac
+    printf '%s=%q\n' "$k" "$v"
+  done > "$conf"
+  timedatectl set-timezone "$tz"
 
   say "Security updates without reboots (a reboot needs pennyworth-unlock)"
   cat > /etc/apt/apt.conf.d/52pennyworth <<'EOF'
@@ -71,7 +97,7 @@ EOF
   apt-get install -yq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin tailscale
   systemctl enable --now tailscaled
 
-  say "Docker and taylan's services wait for /home"
+  say "Docker and $user's services wait for /home"
   for unit in docker.service "user@$uid.service"; do
     mkdir -p "/etc/systemd/system/$unit.d"
     printf '[Unit]\nRequiresMountsFor=/home/%s\n' "$user" > "/etc/systemd/system/$unit.d/pennyworth.conf"
@@ -91,9 +117,9 @@ EOF
   passwd -l "$user" >/dev/null
   loginctl enable-linger "$user"
 
-  say "SSH: keys only; taylan's keys outside /home, so they work while it's locked"
+  say "SSH: keys only; $user's key outside /home, so it works while /home is locked"
   mkdir -p /etc/ssh/authorized_keys
-  echo "$laptop_key" > "/etc/ssh/authorized_keys/$user"
+  echo "$ssh_key" > "/etc/ssh/authorized_keys/$user"
   chmod 644 "/etc/ssh/authorized_keys/$user"
   cat > /etc/ssh/sshd_config.d/10-pennyworth.conf <<'EOF'
 AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/authorized_keys/%u
@@ -190,7 +216,7 @@ home() {
 }
 
 units() {
-  local dir="/home/$user/.config/systemd/user" repo="/home/$user/development/pennyworth"
+  local dir="/home/$user/.config/systemd/user"
   mountpoint -q /home || { echo "error: unlock /home first" >&2; exit 1; }
   install -d -o "$user" -g users "/home/$user/.config" "/home/$user/.config/systemd" "$dir"
   local path="PATH=$profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
@@ -237,8 +263,8 @@ EOF
 Description=Watch meeting transcripts for Pennyworth
 
 [Path]
-PathChanged=/home/$user/Documents/transcripts
-PathChanged=/home/$user/Documents/transcripts/1-1s
+PathChanged=$transcripts
+$(for d in "$transcripts"/*/; do [ -d "$d" ] && echo "PathChanged=${d%/}"; done; true)
 Unit=pennyworth-transcripts.service
 TriggerLimitIntervalSec=30
 TriggerLimitBurst=4
@@ -263,7 +289,7 @@ ProtectHome=read-only
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 EOF
   chown "$user:users" "$dir"/pennyworth-*
-  echo "units installed (enabled at cutover: scripts/server/migrate.sh cutover)"
+  echo "units installed; once Pennyworth is set up, as $user: systemctl --user enable --now pennyworth-runner pennyworth-transcripts.path pennyworth-backup.timer"
 }
 
 case "${1:-}" in

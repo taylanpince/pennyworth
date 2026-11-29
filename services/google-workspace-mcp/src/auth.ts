@@ -6,7 +6,8 @@
 // pre-selects the account in Google's chooser; --primary makes it the account used for
 // Calendar and meeting documents (the first account is primary by default).
 //
-// Uses the installed-app loopback flow with PKCE. Requests read-only scopes only.
+// Uses the installed-app loopback flow with PKCE. Requests read-only scopes only. On a
+// server, set GOOGLE_AUTH_PORT and forward that port from the machine with the browser.
 // Self-contained (no local imports) so it runs with Node's type stripping.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -120,7 +121,9 @@ const server = createServer(async (req, res) => {
 });
 
 let redirectUri = "";
-server.listen(0, "127.0.0.1", () => {
+// A random port by default. GOOGLE_AUTH_PORT pins it, so a server's sign-in can come back
+// through an SSH forward (`ssh -L <port>:127.0.0.1:<port>`); Desktop app clients take any port.
+server.listen(Number(process.env.GOOGLE_AUTH_PORT ?? 0), "127.0.0.1", () => {
   const port = (server.address() as { port: number }).port;
   redirectUri = `http://127.0.0.1:${port}/callback`;
   const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
