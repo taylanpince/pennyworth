@@ -313,11 +313,17 @@ watches:
     assert.deepEqual(paperclip.memory.find((m) => m.path.endsWith("/recall")), { path: "/internal/memory/recall", scope: "engineer-claude", engine: "claude" });
     assert.doesNotMatch(prompt, /Mode: \*\*|## Summary/, "no modes, no report template");
     assert.ok(argv.includes("--strict-mcp-config"), "Claude Code keeps away from the user's own setup");
-    // Engines run in the devshells, with the gcloud sign-ins hidden (D-48).
+    // Engines run in the devshells, in the task's own home: the user's home, with the gcloud sign-ins
+    // (D-48) and every other credential, isn't there at all (D-87). Their workspace and /tmp of their own.
     assert.ok(fakeLog().some((e) => e.kind === "nix" && e.data[1].endsWith("#llm")));
     const bwrap = fakeLog().find((e) => e.kind === "bwrap")?.data ?? [];
     if (process.platform === "darwin") assert.deepEqual(bwrap, [], "macOS has no bwrap: the Codex permissions sandbox hides them");
-    else assert.ok(bwrap.includes("--tmpfs") && bwrap.some((a) => a.endsWith(".config/gcloud")));
+    else {
+      const at = bwrap.findIndex((x, k) => x === "--bind" && String(bwrap[k + 1]).includes("/homes/"));
+      assert.ok(at >= 0 && bwrap[at + 2].endsWith("/home"), "the task's home over the user's (the runner's HOME here)");
+      assert.ok(bwrap.join(" ").includes("--tmpfs /tmp"));
+      assert.ok(!bwrap.some((a) => a.endsWith(".config/gcloud")), "nothing left to hide inside the replaced home");
+    }
   });
 
   it("posts the agent's reply as its own, with no start notes around it", () => {
