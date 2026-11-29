@@ -57,6 +57,28 @@ task_dirs() {
   done | sort -u
 }
 
+# Repositories in those workspaces whose work is all on GitHub (clean, no stash, only the default
+# branch, nothing unpushed): not copied, the runner clones them again when the task next runs.
+# A repository with any other local branch is copied: the runner finds a task's branches in git.
+skip_repos() {
+  while read -r ws; do
+    for g in "$work_dir/tasks/$ws"/*/.git; do
+      [ -d "$g" ] || continue
+      local r; r="$(dirname "$g")"
+      [ -z "$(git -C "$r" status --porcelain 2>/dev/null | head -1)" ] || continue
+      git -C "$r" rev-parse -q --verify refs/stash >/dev/null && continue
+      [ "$(git -C "$r" for-each-ref --format=x refs/heads | wc -l)" -le 1 ] || continue
+      [ "$(git -C "$r" rev-list --count HEAD --not --remotes 2>/dev/null || echo 1)" = 0 ] || continue
+      echo "/$ws/$(basename "$r")/"
+    done
+  done < "$repo/data/.migrate-tasks"
+}
+
+# What a workspace holds that rebuilds itself: dependencies, build output, Go and pnpm caches.
+workspace_excludes=(--exclude node_modules/ --exclude '/*/*/target/' --exclude .venv/ --exclude __pycache__/
+  --exclude '/*/.cache/gocache/' --exclude '/*/.cache/gopath/' --exclude '/*/.cache/pnpm-store/'
+  --exclude-from "$repo/data/.migrate-skip")
+
 seed() {
   preflight
   say "Pennyworth checkout (code, .env, config; not data/)"
@@ -72,10 +94,10 @@ seed() {
   for f in "${folders[@]}"; do copy "$VAULT_DIR/$f/" "$dest:$VAULT_DIR/$f/"; done
   say "Workspaces of open and recent tasks"
   task_dirs > "$repo/data/.migrate-tasks"
-  echo "$(wc -l < "$repo/data/.migrate-tasks") workspaces"
+  skip_repos > "$repo/data/.migrate-skip"
+  echo "$(wc -l < "$repo/data/.migrate-tasks") workspaces, $(wc -l < "$repo/data/.migrate-skip") repositories left to the runner to clone again"
   sed 's|$|/|' "$repo/data/.migrate-tasks" > "$repo/data/.migrate-tasks.rsync"
-  copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r \
-    --exclude node_modules/ --exclude '/*/*/target/' --exclude .venv/ --exclude __pycache__/ \
+  copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r "${workspace_excludes[@]}" \
     "$work_dir/tasks/" "$dest:$work_dir/tasks/"
 }
 
@@ -95,9 +117,9 @@ cutover() {
   copy --exclude /telegram.d27-backup/ "$secrets/" "$dest:$secrets/"
   copy "$runner_state/" "$dest:$runner_state/"
   say "Workspaces again (what changed since seed)"
+  skip_repos > "$repo/data/.migrate-skip"
   sed 's|$|/|' "$repo/data/.migrate-tasks" > "$repo/data/.migrate-tasks.rsync"
-  copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r \
-    --exclude node_modules/ --exclude '/*/*/target/' --exclude .venv/ --exclude __pycache__/ \
+  copy_live --files-from="$repo/data/.migrate-tasks.rsync" -r "${workspace_excludes[@]}" \
     "$work_dir/tasks/" "$dest:$work_dir/tasks/"
   copy --exclude /data/ --exclude /backups/ --exclude node_modules/ "$repo/" "$dest:$repo/"
   remote "cd '$repo' && npm ci --prefix services/runner --no-audit --no-fund --loglevel=error"   # the runner runs on the host
