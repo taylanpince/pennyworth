@@ -1,0 +1,41 @@
+# Files that constrain what agents can do. A PR touching any of them gets the `guardrails` label
+# and a warning in CI: review those changes line by line, whoever wrote them (an agent may be
+# editing the code that limits it). Shell globs, matched against paths from the repository root.
+
+# The check on an Engineer's writes, its tools and its sandbox
+services/runner/src/authorize.mjs
+services/runner/src/main.mjs        # own work (D-70) and the allowWrite gates; flagged often, on purpose
+services/runner/src/config.mjs      # which tokens jobs hold
+services/runner/src/busy.mjs
+services/runner/src/repohelper.mjs
+services/runner/src/engines.mjs
+services/runner/src/aws.mjs
+services/runner/src/gcp.mjs
+services/runner/src/watches.mjs
+services/runner/src/crossreview.mjs
+services/runner/bin/*
+
+# What each proxy lets through
+services/*/src/policy.ts
+services/telegram-mcp/src/guard.ts
+services/github-mcp/src/github.ts
+services/paperclip-tasks-mcp/*
+
+# Memory and the supervisor: only the user's word, limits in code
+services/board/src/memoryapi.ts
+services/board/src/memory.ts
+services/board/src/supervisor.ts
+
+# Agents' tools, prompts and the setup that applies them
+config/paperclip.example.yaml
+config/runner.example.yaml
+config/agents/*
+scripts/paperclip-setup.mjs
+
+# The checks themselves, the stack's isolation, and the server
+scripts/verify-security.sh
+compose*.yaml
+services/paperclip/*
+scripts/server/*
+.github/*
+.github/workflows/*

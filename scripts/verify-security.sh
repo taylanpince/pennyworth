@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Automated checks for the security acceptance criteria (SPECS.md §40) that can be
-# verified mechanically. Run with the stack up.
+# verified mechanically. Run with the stack up, or with --static (CI) for the repository checks only.
 set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,10 +28,15 @@ read_split() { # service port
   rm -f "$list"
 }
 
-containers="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Names}}')"
-[ -n "$containers" ] || { echo "no running containers for project $project"; exit 1; }
+if [ "${1:-}" = --static ]; then
+  # CI: no stack, so only the repository and capability checks below.
+  containers=""
+else
+  containers="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Names}}')"
+  [ -n "$containers" ] || { echo "no running containers for project $project"; exit 1; }
+fi
 
-echo "Containers: $(echo $containers)"
+echo "Containers: ${containers:-none (--static)}"
 for c in $containers; do
   mounts="$(docker inspect "$c" --format '{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}')"
   echo "$mounts" | grep -q 'docker.sock' && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"

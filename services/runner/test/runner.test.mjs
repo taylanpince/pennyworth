@@ -12,6 +12,11 @@ import { accessToken, gcpSession } from "../src/gcp.mjs";
 import { credentialIsolation } from "../src/config.mjs";
 import { diskName, plan, syncFiles } from "../src/files.mjs";
 
+// The runner's cherry-picks take the committer from the host's git config, and CI has none. Only
+// the committer: an author in the environment would override the commits' own (-c user.name).
+process.env.GIT_COMMITTER_NAME ??= "Test";
+process.env.GIT_COMMITTER_EMAIL ??= "test@example.com";
+
 const cfg = {
   allowed_orgs: ["0xsequence", "0xPolygon", "agglayer"],
   engines: { codex: { model: "" }, openrouter: { model: "z-ai/glm-5.3-flash" } },

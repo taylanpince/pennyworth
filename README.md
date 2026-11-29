@@ -227,7 +227,8 @@ Then drop a transcript into your transcripts folder, or have a Meet call that pr
 |---|---|
 | Start / stop | `docker compose up -d` / `docker compose down` (no agent keeps running on the host) |
 | Health | `scripts/healthcheck.sh` |
-| Security checks | `scripts/verify-security.sh` (containers, ports, egress, and a secret scan of the repo) |
+| Security checks | `scripts/verify-security.sh` (containers, ports, egress, and a secret scan of the repo); `--static` for the repository checks alone, as CI runs it |
+| CI | Every PR and push to `master` runs each service's tests and typecheck and the repository checks (`.github/workflows/ci.yml`); `master` takes PRs only, once `ci` passes. A PR touching a file in `.github/guardrails.txt` (what limits agents) is labelled `guardrails` |
 | Backup / restore | Hourly encrypted snapshots off the machine (see [Backups](#backups)); `scripts/backup.sh` for a local archive; `scripts/restore.sh --snapshot [ID]` or `<archive>` (refuses while running) |
 | Re-apply Paperclip config | `node scripts/paperclip-setup.mjs` |
 | Run the meeting scan now | `scripts/trigger-meeting-scan.sh` |
