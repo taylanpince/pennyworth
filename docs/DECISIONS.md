@@ -1021,3 +1021,21 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
 - **Codex's last message** is written in the workspace (`.pennyworth/last-message.md`), not the runner's logs folder (hidden since D-86), with a copy next to the log as before.
 - **Checked on the server, in a real job sandbox:** the home held only the task's things. The checkout, runner state, secrets, SSH key, gh login, Documents and the vault were absent. Git identity and commits, `gh` reads, private fetches and the caches worked. Real Claude Code and Codex calls authenticated and answered from inside the task's home.
 - **Still shared, on purpose:** the build caches (fast, and their contents are packages); the Codex sign-in (one account). The macOS permissions mode keeps the user's home with D-86's hidden list.
+
+## D-88: Lucius, Pennyworth's own maintainer
+
+- **Problem:** the user wants Pennyworth to update Pennyworth. They ask, an agent prepares a PR, it gets a proper review like any other PR, they merge it, and the server deploys it (D-85). The Engineers could already work in repositories and open PRs, but Pennyworth's repository is public and the user's work isn't: an Engineer with Slack, Glean, other tasks and private repositories in reach could leak any of it into a public commit.
+- **Decision:** a dedicated runner role, the Maintainer (**Lucius**), with `workflow: maintainer` and one repository (`maintainer.repo` in `config/runner.yaml`). Its limits are code (`src/maintainer.mjs`, the `maint` branches in `startJob`), checked by `verify-security.sh`:
+  - **One repository:** the task's workspace holds `maintainer.repo` and nothing else. Repositories named in the request aren't cloned, and a task whose workspace already holds others is refused (start a new task). `writable()` is that repository alone for its tasks (outside `allowed_orgs` too), and every other role keeps today's rule.
+  - **Nothing private:**
+    - no private reads (Slack, Glean, Grafana, ClickHouse, Cloudflare, Jira, Buildkite, Google Cloud, AWS) and no Primer
+    - no crew context or other tasks (`pennyworth task(s)`)
+    - memory recalled as OpenRouter's is: no private memories, no past tasks
+    - no shared build caches: Go's module cache can hold private repositories, so its caches start empty in its task's home (D-87)
+    - its `gh` reads its own repository only (no search, no `api` outside `repos/<repo>`, no other `-R` or link), and the git proxy fetches only that repository
+  - **Tools:** gh, status, push, pr, engine, ask, later, share, reset and cleanup. No merge (the merge queue refuses its tasks too), repo, task(s), memory, AWS, Primer or pass-on.
+  - **Its own words:** in Pennyworth's repository, "Pennyworth", "Paperclip", "Codex" and `~/` paths are the code's own vocabulary, so `leaksInternal` takes `{ self }` there and refuses only task numbers and the user's real home path.
+  - **Draft PRs of its own work open unasked** (D-70). Linus reviews them on two models (D-72), CI runs (`ci` is required), and the user reviews and merges. A merge deploys within minutes (D-85).
+- **Only on the user's word:** the supervisor never assigns Lucius (`supervisorRefusal`, keyed on the role's workflow, not the name). Alfred passes on the user's own requests for changes to Pennyworth.
+- **Guardrails:** a Lucius PR that touches `.github/guardrails.txt`'s files is the role changing its own limits. His instructions say to do it only when asked, and to explain each such change. The `guardrails` label makes sure it's reviewed line by line.
+- **Setup:** the agent in `config/paperclip.yaml` (see the example), `maintainer.repo` in `config/runner.yaml`, and `node scripts/paperclip-setup.mjs`. The deploy runs setup when agent config changes.

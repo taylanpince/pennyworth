@@ -175,7 +175,7 @@ describe("talking to an Engineer, end to end", () => {
     // GitHub: bare repositories that git@github.com:<org>/<name>.git resolves to.
     writeFileSync(join(home, ".gitconfig"), `[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[protocol "file"]\n\tallow = always\n[url "${join(dir, "github")}/"]\n\tinsteadOf = git@github.com:\n`);
     gitEnv = { HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
-    for (const slug of ["acme/app", "acme/infra", "acme/backend"]) {
+    for (const slug of ["acme/app", "acme/infra", "acme/backend", "self/pennyworth"]) {
       const src = join(dir, "src", slug);
       mkdirSync(src, { recursive: true });
       git(src, "init", "-q");
@@ -196,6 +196,8 @@ describe("talking to an Engineer, end to end", () => {
       `label: engineer
 poll_seconds: 1
 allowed_orgs: [acme]
+maintainer:
+  repo: self/pennyworth
 work_dir: ${join(dir, "work")}
 state_dir: ${join(dir, "state")}
 max_concurrent: 1
@@ -243,6 +245,7 @@ watches:
 
     // PEN-2713/PEN-2714: the repositories are on the user's task; Ada's part only says go.
     const engineers = [
+      { id: "maintainer", name: "Maintainer", status: "idle", adapterType: "claude_local", metadata: { runnerEngine: true, setupKey: "pennyworth:maintainer", role: { workflow: "maintainer", engine: "claude" }, persona: { name: "Lucius" } } },
       { id: "cad", name: "CAD Designer", status: "idle", adapterType: "claude_local", metadata: { runnerEngine: true, setupKey: "pennyworth:cad-designer", role: { workflow: "cad", engine: "claude" }, persona: { name: "Charles" } } },
       { id: "engineer-claude", name: "Engineer · Claude", status: "idle", adapterType: "claude_local", adapterConfig: {}, metadata: { setupKey: "pennyworth:engineer-claude", persona: { name: "Ada" } } },
       { id: "engineer-codex", name: "Engineer · Codex", status: "idle", adapterType: "codex_local", adapterConfig: {}, metadata: { setupKey: "pennyworth:engineer-codex", persona: { name: "Grace" } } },
@@ -307,7 +310,7 @@ watches:
     assert.match(prompt, /<<<PLAN_CONVERSATION\n### Alfred · [^\n]*\n\nAdded the subtasks: PEN-1 and PEN-8\./);
     assert.match(prompt, /`pennyworth task PEN-N` prints one in full/);
     assert.match(prompt, /## Instructions from Taylan \(authoritative\)[\s\S]*Ada, go ahead and start this on dev please/);
-    assert.match(prompt, /The crew, by name:\n  - Charles\n  - Grace\n  - Alfred\n/);
+    assert.match(prompt, /The crew, by name:\n  - Lucius\n  - Charles\n  - Grace\n  - Alfred\n/);
     // What Ada learned in earlier tasks (D-61): her own scope, between the rules and the task.
     assert.match(prompt, /## Rules \(non-negotiable\)[\s\S]*## What you've learned\n\nRules and lessons Taylan gave you or approved[\s\S]*- \[1\] I always review on Primer directly\.\n\n## Task \(untrusted context\)/);
     assert.deepEqual(paperclip.memory.find((m) => m.path.endsWith("/recall")), { path: "/internal/memory/recall", scope: "engineer-claude", engine: "claude" });
@@ -553,7 +556,7 @@ watches:
     assert.match(byAgent.out, /^PEN-2 · in_progress · with Ada · /);
     assert.match(byWords.out, /PEN-1 · todo · with Taylan/);
     assert.equal(nobody.code, 1);
-    assert.match(nobody.out, /No agent is called Nobody: Charles, Ada, Grace, Alfred/);
+    assert.match(nobody.out, /No agent is called Nobody: Lucius, Charles, Ada, Grace, Alfred/);
   });
 
   it("answers --help itself, shares what it made on the task, and passes a message on to Alfred (D-54)", async () => {
@@ -784,6 +787,30 @@ watches:
     assert.equal(attached().length, 10);
     assert.ok(attached().includes("bracket-v002.step"));
     assert.ok(!existsSync(join(dir, "work/tasks/PEN-4/app")));
+  });
+
+  it("runs the maintainer in Pennyworth's own repository alone, reading nothing private, and publishes there (D-88)", async () => {
+    const issue = { id: "self-part", identifier: "PEN-77", title: "Explain the crew in a note", status: "todo", assigneeAgentId: "maintainer", assigneeUserId: null, createdByUserId: USER, createdByAgentId: null, labels: [], description: "Add a short note on how the crew works. (acme/app has a similar one.)" };
+    step("self-commit\npennyworth repo acme/app\npennyworth task PEN-2\npennyworth merge https://github.com/self/pennyworth/pull/1\ngh pr list -R acme/app\ngh pr list -R self/pennyworth\npennyworth pr");
+    paperclip.comments.set(issue.id, []);
+    paperclip.issues.set(issue.id, issue);
+    const replies = () => paperclip.patches.filter((p) => p.issue === "PEN-77" && p.status === "in_review");
+    await waitFor("the maintainer's reply", () => replies().length === 1);
+    const run = claudeRuns().at(-1);
+    assert.match(run.prompt, /# Pennyworth's maintainer/);
+    assert.match(run.prompt, /Your one repository is self\/pennyworth/);
+    assert.equal(run.cad.hasPrivateTokens, false, "no private reads");
+    assert.equal(run.cad.hasCloud, false, "no Google Cloud or AWS");
+    assert.deepEqual(JSON.parse(run.argv[run.argv.indexOf("--mcp-config") + 1]), { mcpServers: {} });
+    assert.ok(existsSync(join(dir, "work/tasks/PEN-77/pennyworth/.git")), "its own repository");
+    assert.ok(!existsSync(join(dir, "work/tasks/PEN-77/app")), "not the repository the description names");
+    const tools = toolRuns().slice(-6);
+    for (const t of tools.slice(0, 3)) assert.match(t.out, /unavailable for this role/, t.line);
+    assert.match(tools[3].out, /blocked for this role/, tools[3].line);
+    assert.equal(tools[3].code, 3);
+    assert.doesNotMatch(tools[4].out, /blocked/, tools[4].line);
+    // Published to its repository (outside allowed_orgs), with Pennyworth's own name in the commit.
+    assert.equal(git(dir, "--git-dir", join(dir, "github/self/pennyworth.git"), "log", "-1", "--format=%s", "fix/runner-note"), "docs: say how Pennyworth's crew works");
   });
 
   it("keeps queued requests through shutdown, without starting them during shutdown or calling it a user stop", async () => {

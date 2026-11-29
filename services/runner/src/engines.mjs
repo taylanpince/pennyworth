@@ -287,7 +287,9 @@ export async function runAgent({ cfg: given, engine, shells, worktree, prompt, s
   const cfg = own && !login ? { ...given, claudeConfigDir: own.claudeConfigDir, claudeConfigHost: outside(own.home, own.claudeConfigDir) } : given;
   let taskHome;
   if (own) {
-    const caches = (cfg.sandbox?.extra_writable_roots ?? []).map(expand);
+    // Shared build caches hold what other tasks fetched, private Go modules among them: not for a job
+    // that must read nothing private (the maintainer, D-88), whose caches start empty in its home.
+    const caches = cfg.publicOnly ? [] : (cfg.sandbox?.extra_writable_roots ?? []).map(expand);
     for (const c of caches) mkdirSync(c, { recursive: true });
     taskHome = {
       home: own.home,

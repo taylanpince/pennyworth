@@ -135,6 +135,8 @@ export function loadConfig() {
       "/run/docker.sock",
       ...(cfg.sandbox?.hidden ?? []).map(expand),
     ],
+    // The maintainer's one repository (D-88): Pennyworth itself. Unset, the role can't work.
+    maintainer: { repo: String(cfg.maintainer?.repo ?? "").trim() },
     workDir: expand(cfg.work_dir ?? "~/pennyworth"),
     stateDir: expand(cfg.state_dir ?? "~/.local/state/pennyworth-runner"),
     devshells: { ...cfg.devshells, flake: expand(cfg.devshells.flake) },

@@ -34,6 +34,11 @@ export function startGitProxy(jobs, log = () => {}, { ssh = "ssh" } = {}) {
       const ctx = jobs.get(String(req?.token ?? ""));
       if (!ctx) return sock.end("error: this task run is over\n");
       const repo = uploadPackRepo(req.command);
+      // A job held to one repository (the maintainer, D-88) fetches that one only.
+      if (repo && ctx.onlyRepo && repo.toLowerCase() !== String(ctx.onlyRepo).toLowerCase()) {
+        log("git refused", { issue: ctx.issue?.identifier, repo, only: ctx.onlyRepo });
+        return sock.end(`error: this role fetches ${ctx.onlyRepo} only\n`);
+      }
       if (req.host !== "github.com" || !repo) {
         log("git refused", { issue: ctx.issue?.identifier, host: String(req.host).slice(0, 80), command: String(req.command).slice(0, 120) });
         return sock.end("error: only fetches from GitHub go through here; the runner publishes branches (pennyworth push / pr)\n");

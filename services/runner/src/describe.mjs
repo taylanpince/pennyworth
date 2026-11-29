@@ -3,6 +3,7 @@
 // this machine may appear in what we publish (PR #44 on zkevm-techdocs said "Draft opened by
 // Pennyworth for Paperclip task PEN-406"). A short Codex call writes it; code checks for leaks.
 import { askCodex } from "./intake.mjs";
+import { homedir } from "node:os";
 
 export const PR_SCHEMA = {
   type: "object",
@@ -13,11 +14,17 @@ export const PR_SCHEMA = {
 
 const INTERNAL = /pennyworth|paperclip|\bPEN-\d+\b|\/home\/|~\/|\bworktree\b|\bopencode\b|\bopenrouter\b|claude code|\bcodex\b/i;
 
-/** True when text mentions our tooling, task numbers or local paths. */
-export const leaksInternal = (text) => INTERNAL.test(String(text ?? ""));
+// In Pennyworth's own repository (the maintainer's, D-88) its names and tools are the code's own words,
+// and ~/ paths are in its docs: there only task numbers and the user's real home path give anything away.
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SELF = new RegExp(`\\bPEN-\\d+\\b|${escape(homedir())}(/|\\b)`, "i");
+const rule = (self) => (self ? SELF : INTERNAL);
+
+/** True when text mentions our tooling, task numbers or local paths (in Pennyworth itself: task numbers, the home path). */
+export const leaksInternal = (text, { self = false } = {}) => rule(self).test(String(text ?? ""));
 
 /** The first internal name in text, for telling the agent what to reword. */
-export const leakIn = (text) => String(text ?? "").match(INTERNAL)?.[0];
+export const leakIn = (text, { self = false } = {}) => String(text ?? "").match(rule(self))?.[0];
 
 /** Claude Code ends PR descriptions with its own footer out of habit; the reviewers don't need it. */
 export const stripAttribution = (body) => String(body ?? "").replace(/^[^\S\n]*(?:🤖[^\S\n]*)?Generated with \[?Claude Code\]?(?:\([^)\n]*\))?[^\S\n]*$/gim, "").trim();
@@ -63,13 +70,13 @@ ${fence("REPORT", report, 4000)}`;
  * Title and body for a new PR. Falls back to the commit messages when the call fails or its answer
  * mentions anything internal; generated tells which one it is.
  */
-export async function writePrDescription({ cfg, repo, base, request, messages, stat, diff, report, fallbackTitle }) {
+export async function writePrDescription({ cfg, repo, base, request, messages, stat, diff, report, fallbackTitle, self = false }) {
   const fallback = { title: fallbackTitle, body: fallbackDescription(messages), generated: false };
   try {
     const raw = await askCodex(cfg, describePrompt({ repo, base, request, messages, stat, diff, report }), PR_SCHEMA);
     const title = String(raw?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
     const body = String(raw?.body ?? "").trim().slice(0, 20_000);
-    if (!title || !body || leaksInternal(title) || leaksInternal(body)) return { ...fallback, rejected: Boolean(title || body) };
+    if (!title || !body || leaksInternal(title, { self }) || leaksInternal(body, { self })) return { ...fallback, rejected: Boolean(title || body) };
     return { title, body, generated: true };
   } catch {
     return fallback;

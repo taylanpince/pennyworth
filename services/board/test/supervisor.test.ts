@@ -29,6 +29,11 @@ describe("the supervisor's assignments", () => {
     expect(refusal({ parts: [issue({ id: "p", identifier: "PEN-2", assigneeAgentId: "ada", status: "in_review" })] })).toMatch(/Ada is already on PEN-1 \(PEN-2\)/);
   });
 
+  it("never assigns the maintainer, which changes Pennyworth itself only on the user's word (D-88)", () => {
+    const lucius: Assignee = { key: "lucius", kind: "engineer", name: "Maintainer", workflow: "maintainer", persona: { name: "Lucius", voice: "", avatar: "lucius" } };
+    expect(refusal({ agentName: "Lucius", assignees: [...crew, lucius] })).toMatch(/Lucius works on Pennyworth itself, only when the user asks/);
+  });
+
   it("assigns each task and crew member once, at most 5 a pass and 15 a day", () => {
     const one = (task: string, hours: number, agent = "Ada"): SupervisorAssignment => ({ task, part: "PEN-9", partId: "p", agent, at: at(hours) });
     expect(refusal({ recent: [one("PEN-1", 30)] })).toMatch(/once per task and crew member/);

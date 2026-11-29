@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>Lucius</title>
+<rect width="64" height="64" fill="#495057"/>
+<path d="M10 64c2-13 11-19 22-19s20 6 22 19z" fill="#1f2a3a"/>
+<path d="M26 45l6 8 6-8" fill="#f1f3f5"/>
+<path d="M31 47h2l1.5 12-2.5 3-2.5-3z" fill="#a61e4d"/>
+<rect x="28" y="37" width="8" height="9" rx="3" fill="#7a4f37"/>
+<ellipse cx="32" cy="28" rx="10" ry="12" fill="#8d5b3f"/>
+<path d="M22 24c0-7 4.5-10 10-10s10 3 10 10c-1.5-3-5-4.2-10-4.2s-8.5 1.2-10 4.2z" fill="#ced4da"/>
+<path d="M23.5 32c1 6 4.5 9.5 8.5 9.5s7.5-3.5 8.5-9.5c-1.5 2.5-4.5 3.5-8.5 3.5s-7-1-8.5-3.5z" fill="#dee2e6"/>
+<path d="M28.5 35.5h7" stroke="#5c3a28" stroke-width="1.4" stroke-linecap="round"/>
+<g fill="none" stroke="#17201f" stroke-width="1.4"><rect x="23.6" y="25.4" width="7" height="5" rx="1.6"/><rect x="33.4" y="25.4" width="7" height="5" rx="1.6"/><path d="M30.6 27.6h2.8"/></g>
+</svg>
