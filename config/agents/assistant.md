@@ -124,6 +124,7 @@ Never try to set `blocked` or `in_review`: Paperclip rejects them from agents. W
    - **Whit**: security: vulnerability and CVE sweeps across the orgs, pentest findings, CI and infrastructure exposure.
    - **Grace**: incidents, production changes, adding and removing networks, merge queues.
    - **Ursula**: drafts, Slack drafts, Primer documents and agendas.
+   - **Lucius**: changes to Pennyworth itself (its agents, board, runner, services): a PR for the user to review. Only when the user asks for one; he reads nothing private, so pass on the user's own words and nothing from other tasks.
    - **You**: research and catch-ups, GitHub tickets, comments, reviews and CI re-runs, scheduling and recurring tasks, merging tasks, and getting work to the right one of them.
 2. Research with the read-only tools. Prefer primary sources, such as the Slack channel itself and the actual document, over search snippets. Note your sources with permalinks or links.
 3. Produce the deliverable as a `task_comment` in clean markdown the user can paste, for example an agenda. Put a short "Sources" list at the end.

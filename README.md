@@ -16,10 +16,11 @@ It is built on [Paperclip](https://github.com/paperclipai/paperclip) (agents, ta
 - **Assistant:** research and drafts (agendas, summaries) from Slack, Drive, Docs, Calendar and your notes, posted as task comments for you to review. It also acts on your replies to any task, and learns how you write when you ask it to (a voice guide note in your vault).
 - **Coding jobs:** assign a task to an Engineer and say what you want. Codex, Claude Code or an OpenRouter model works in the task's own workspace, as you: several repositories, several branches and stacked branches in one task, and nothing is pushed until you say `push` or `pr`.
 - **Memory:** say "remember…" in a comment and the agents keep it: rules for everyone, lessons per crew member, and past tasks to search. Agents may propose a memory; you accept it on the board. Nothing is remembered on an agent's own initiative.
+- **Maintainer (Lucius):** ask for a change to Pennyworth itself and Lucius makes it in its own repository and opens a draft PR. Linus reviews it on two models and CI runs; you review and merge it, and the server deploys it. The repository is public, so he reads nothing private, and he never merges ([D-88](docs/DECISIONS.md)).
 - **CAD Designer (Charles):** describe a dimensioned hobbyist part and iterate in its chat. Local build123d generates numbered GLB previews, STEP/STL downloads, editable Python source and validation reports. The board previews models with rotation/zoom and saves PNG images. No repository is needed. Host setup: [`scripts/cad/README.md`](scripts/cad/README.md).
 - **Board:** a keyboard-driven task board for your laptop and phone (paired devices only), with the crew, their memory and usage stats a click away.
 
-All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-87) explains every deviation from it.
+All writes are idempotent, and nothing ambiguous is written. [`docs/SPECS.md`](docs/SPECS.md) is the original spec, and [`docs/DECISIONS.md`](docs/DECISIONS.md) (D-1 to D-88) explains every deviation from it.
 
 ```text
 host (Linux, systemd user services)
@@ -254,6 +255,7 @@ Then drop a transcript into your transcripts folder, or have a Meet call that pr
 | Assistant (Alfred) | when assigned, and on your task replies | Slack/Telegram/Docs/Drive/Calendar read; Glean search; reference docs; Primer read + publish when asked; GitHub issues/PRs read + comment and open issues when asked; Jira and Confluence read + Jira issues opened, edited, commented on and moved when asked; ClickHouse SELECT queries; Cloudflare read; notes read + meeting-note corrections; your writing voice guide, with lessons added when you ask; cached web search; Paperclip tasks |
 | Writer (Ursula) | drafts, Slack drafts, Primer documents and agendas | Alfred's reading tools; Slack drafts and Primer publishing only |
 | Engineer (Ada), Reviewer (Linus), Security (Whit), SRE (Grace) | never woken: roles the runner works as, on the engine you pick | none (the runner does the work) |
+| Maintainer (Lucius) | never woken: the runner's role for changes to Pennyworth itself, as PRs in `maintainer.repo` (config/runner.yaml) | none, and no private reads (D-88) |
 
 The agents you assign are your crew: each has a name, a portrait and a one-line voice (`persona` in `config/paperclip.yaml`, D-45). Naming one in a comment ("let Ada do it") picks that Engineer.
 

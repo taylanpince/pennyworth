@@ -332,6 +332,22 @@ agents:
     dispatch: runner
     mcp_servers: []
 
+  # Pennyworth's own maintainer (D-88): changes Pennyworth itself in maintainer.repo (config/runner.yaml)
+  # and opens PRs for you to review and merge. The repository is public, so the role reads nothing
+  # private; it never merges, and the supervisor never assigns it.
+  maintainer:
+    name: Maintainer
+    persona: { name: Lucius, voice: "Precise and unhurried; says what he changed, why, and how he checked it.", avatar: lucius }
+    role: "Builds and fixes Pennyworth itself: a PR in its own repository for you to review and merge."
+    title: Changes to Pennyworth itself (pennyworth-runner)
+    instructions: config/agents/maintainer.md
+    adapter: claude_local
+    engine: claude
+    model: claude-opus-5-5
+    dispatch: runner
+    workflow: maintainer
+    mcp_servers: []
+
 routines:
   meeting-scan:
     title: Meeting scan

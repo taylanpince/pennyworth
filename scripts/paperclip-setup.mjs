@@ -241,7 +241,7 @@ On the user's board you are ${me.name}. Voice: ${me.voice} The voice sets your t
 }
 
 function runnerAgentBody(key, a, existing) {
-  if (a.workflow !== undefined && a.workflow !== "cad") fail(`agent ${key}: unknown runner workflow ${a.workflow}`);
+  if (a.workflow !== undefined && !["cad", "maintainer"].includes(a.workflow)) fail(`agent ${key}: unknown runner workflow ${a.workflow}`);
   if (!RUNNER_ADAPTERS.includes(a.adapter)) fail(`agent ${key}: dispatch: runner needs one of ${RUNNER_ADAPTERS.join(", ")}`);
   if (a.mcp_servers?.length) fail(`agent ${key}: runner agents get no MCP servers`);
   const engine = a.engine ?? { codex_local: "codex", claude_local: "claude", opencode_local: "openrouter" }[a.adapter];

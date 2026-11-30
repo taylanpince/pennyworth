@@ -12,6 +12,7 @@ import { loadConfig } from "./config.mjs";
 import { observes, runAgent } from "./engines.mjs";
 import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
 import { ghRefusal, runGh } from "./ghread.mjs";
+import { isMaintainerRole, MAINTAINER_TOOLS, maintainerGhRefusal, maintainerInstructions } from "./maintainer.mjs";
 import { gcpSession } from "./gcp.mjs";
 import { awsSession, checkAwsCommand, runAwsWrite, showCommand } from "./aws.mjs";
 import { linkFiles, mentionedFiles, outputs, shareable, shareOutputs, syncFiles } from "./files.mjs";
@@ -1053,6 +1054,8 @@ function saveMerges(issueId, queue) {
  * carrying on with a stopped queue. advanceMerges() does the merging, one poll at a time (D-46).
  */
 async function startMerges(issue, { prs = [], gapMinutes } = {}) {
+  // The maintainer never merges (D-88): its PRs are for the user to review and merge on GitHub.
+  if (isMaintainerTask(issue.id)) return void (await pc.comment(issue.id, "I don't merge Pennyworth's own PRs: review and merge them on GitHub, and the server deploys them."));
   const existing = mergeQueue(issue.id);
   const outside = prs.filter((p) => !repoAllowed(normalizeRepo(p.repo), cfg.allowed_orgs));
   if (outside.length) return void (await pc.comment(issue.id, `I only merge in your orgs (${cfg.allowed_orgs.join(", ")}), so I didn't start: ${outside.map((p) => p.url).join(", ")}.`));
@@ -1245,7 +1248,9 @@ async function applySettings(issue, task, settings) {
   if (settings.repo) {
     const repo = normalizeRepo(settings.repo);
     if (!repo) throw new UserError(`\`${settings.repo}\` isn't a GitHub repository I can read.`);
-    if (!repoAllowed(repo, cfg.allowed_orgs) && !(await publicRepo(repo.slug))) {
+    // The maintainer's own repository is its by configuration (D-88), public or not.
+    const own = isMaintainerTask(issue.id) && sameRepo(repo.slug, cfg.maintainer.repo);
+    if (!own && !repoAllowed(repo, cfg.allowed_orgs) && !(await publicRepo(repo.slug))) {
       throw new UserError(`\`${repo.slug}\` is outside your orgs (${cfg.allowed_orgs.join(", ")}) and isn't a public GitHub repository, so I can't work in it.`);
     }
     // A task works in several repositories (D-41): the first is its main one, the others join its workspace.
@@ -1718,24 +1723,28 @@ async function startJob({ issue, instructions, event = false }) {
     // A queued request may outlive its assignment or be closed while the runner is down.
     if (["done", "cancelled"].includes(full.status) || full.assigneeAgentId !== issue.assigneeAgentId) return;
     // A Paperclip hiccup here mustn't fail the job: without the list, it's an ordinary role.
-    const cad = isCadRole((await pc.engineerAgents().catch(() => [])).find((a) => a.id === full.assigneeAgentId));
+    const assignee = (await pc.engineerAgents().catch(() => [])).find((a) => a.id === full.assigneeAgentId);
+    const cad = isCadRole(assignee);
+    // The maintainer (D-88): Pennyworth's own repository only, and nothing private to read.
+    const maint = isMaintainerRole(assignee);
+    if (maint && !cfg.maintainer.repo) throw new UserError("I work on Pennyworth itself, but no repository is set: add `maintainer: { repo: <org/name> }` to config/runner.yaml.");
     const runtime = cad ? cadRuntime(cfg) : undefined;
-    const jobCfg = cad ? { ...cfg, localCad: true } : cfg;
+    const jobCfg = cad ? { ...cfg, localCad: true } : maint ? { ...cfg, publicOnly: true } : cfg;
     // Switching a part's workflow must not resume a session with another role's tool context.
-    const workflow = cad ? "cad" : "general";
+    const workflow = cad ? "cad" : maint ? "maintainer" : "general";
     if ((state.get(`workflow:${issue.id}`) || "general") !== workflow) state.updateTask(issue.id, { session_id: null });
     state.set(`workflow:${issue.id}`, workflow);
     // Every repository the request, the task and the task it is part of (D-45) name joins the workspace
     // (D-41); the first leads. None named: the workspace starts empty, and the agent clones what it needs.
     const parent = await crewParent(full).catch(() => undefined);
-    const candidates = cad ? [] : await repoCandidates(`${instructions}\n${full.title}\n${withParent(full.description, parent)}`);
+    const candidates = cad ? [] : maint ? [cfg.maintainer.repo] : await repoCandidates(`${instructions}\n${full.title}\n${withParent(full.description, parent)}`);
     // A part the runner made itself (a cross-model review) starts before any poll has seen it.
     let task = state.task(issue.id) ?? state.ensureTask(issue.id, issue.identifier);
-    if (!task.repo && candidates.length) task = await applySettings(issue, task, { repo: candidates[0] });
+    if ((!task.repo || (maint && !sameRepo(task.repo, cfg.maintainer.repo))) && candidates.length) task = await applySettings(issue, task, { repo: candidates[0] });
     rememberRepos(issue.id, candidates.filter((c) => c.toLowerCase() !== String(task.repo).toLowerCase()));
     task = await syncPicker(issue, full, task, false);
     const engine = task.engine ?? resolveEngine({}, cfg);
-    const observing = observes(engine.kind) && !cad;
+    const observing = observes(engine.kind) && !cad && !maint;
 
     const cloneFailures = [];
     const workspace = await prepareWorkspace(issue, state.task(issue.id), { cloneFailures });
@@ -1744,6 +1753,9 @@ async function startJob({ issue, instructions, event = false }) {
     const prNotes = await leaveFinishedPrs(issue, workspace);
     if (prNotes.length) instructions = `(Runner note: ${prNotes.join(" ")} Build on what is there now.)\n\n${instructions}`;
     const repos = await repoInfo(workspace, { naming: issue });
+    // Another role's repositories in this workspace would sit next to public work: a fresh task, then.
+    const others = maint ? repos.filter((r) => !sameRepo(r.slug, cfg.maintainer.repo)) : [];
+    if (others.length) throw new UserError(`This task's workspace already holds other repositories (${others.map((r) => r.slug).join(", ")}), and I work on ${cfg.maintainer.repo} alone, in public. Give me a new task for it.`);
     // Devshells: the ones chosen for this task earlier, else detected in every repository.
     const detected = [...new Set(repos.flatMap((r) => detectShells(r.path, cfg.devshells.detect)))];
     const shells = task.shells ?? resolveShells({}, detected, instructions, cfg);
@@ -1777,16 +1789,17 @@ async function startJob({ issue, instructions, event = false }) {
 
     const branches = state.branches(issue.id);
     const files = await syncFiles(pc, full, workspace, log, new Set(Object.values(sharedOutputs(issue.id)).map((f) => f.id)));
-    const primer = cfg.primerEnabled && !cad ? primerRecord(issue.id) : undefined;
+    const primer = cfg.primerEnabled && !cad && !maint ? primerRecord(issue.id) : undefined;
     // The task this is part of and what the others on it found (D-45): on the first run, then again when it changed.
-    const crewCtx = await crewContext(full).catch((err) => (log("crew context unavailable", { issue: issue.identifier, err: String(err.message ?? err).slice(0, 200) }), undefined));
+    const crewCtx = maint ? undefined : await crewContext(full).catch((err) => (log("crew context unavailable", { issue: issue.identifier, err: String(err.message ?? err).slice(0, 200) }), undefined));
     const crewKey = `crew:${issue.id}`;
     const crewHash = crewCtx ? createHash("sha256").update(JSON.stringify(crewCtx)).digest("hex") : "";
     const crew = crewCtx && (!resumed || state.get(crewKey) !== crewHash) ? crewCtx : undefined;
     if (crewHash) state.set(crewKey, crewHash);
     // What the agent learned in earlier tasks (D-61), for its own scope: on the first run, then again when it changed.
     const memoryOf = memoryScope(await pc.agents().catch(() => []), full.assigneeAgentId);
-    const memoryText = await recallMemory(boardApi, { scope: memoryOf, engine: engine.kind, log: (m, f) => log(m, { issue: issue.identifier, ...f }) });
+    // The maintainer gets what OpenRouter jobs get: no private memories and no past tasks (D-61).
+    const memoryText = await recallMemory(boardApi, { scope: memoryOf, engine: maint ? "openrouter" : engine.kind, log: (m, f) => log(m, { issue: issue.identifier, ...f }) });
     const memory = memoryText && (!resumed || state.get(`memory:${issue.id}`) !== memoryHash(memoryText)) ? memoryText : "";
     if (memoryText) state.set(`memory:${issue.id}`, memoryHash(memoryText));
     // Private reads for Claude Code and Codex (D-48, D-51, D-57, D-64, D-69, D-82), and the Slack messages the task came from.
@@ -1812,13 +1825,14 @@ async function startJob({ issue, instructions, event = false }) {
     // The conversation (all of it for a new session, what's new for a resumed one) and where the work stands.
     const { thread, stand, words } = await conversation(issue, workspace, { instructions, resumed, persona });
     let prompt = resumed
-      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad, crew, observe, thread, stand, memory })
-      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)) });
+      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, crew, observe, thread, stand, memory })
+      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)) });
     if (runtime) prompt += `\n\n${runtime.instructions}\n\nThese CAD-specific workflow instructions replace the generic repository/commit and Primer guidance above. The current user request still defines what to design.\n`;
+    if (maint) prompt += `\n\n${maintainerInstructions(cfg.maintainer.repo)}\n`;
     if (!resumed) state.set(`restarted:${issue.id}`, "");
     state.set(`tools_seen:${issue.id}`, String(TOOL_NEWS_LATEST));
     const tipsBefore = await branchTips(workspace);
-    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, ...(cad ? { allowedTools: CAD_TOOLS } : {}) };
+    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, ...(cad ? { allowedTools: CAD_TOOLS } : {}), ...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {}) };
     const helper = repoHelper.register(tools);
     let result;
     try {
@@ -1855,7 +1869,7 @@ async function startJob({ issue, instructions, event = false }) {
     const tidy = await tidyBranches(issue, workspace, { commitDirty: false });
     const rows = await branchRows(issue, workspace);
     const stillDirty = (await dirtyCheckouts(after)).length > 0;
-    const primerNote = outcome.finished && !cad ? await publishToPrimer(issue, full, workspace) : "";
+    const primerNote = outcome.finished && !cad && !maint ? await publishToPrimer(issue, full, workspace) : "";
     const shared = outcome.finished ? await shareWork(issue, full, workspace, { reply: result.lastMessage, sharedNow: tools.sharedNow ?? [] }) : { line: "", links: new Map() };
     const footer = [
       committedNow || tidy.notes.length ? branchesFooter(rows, { multiRepo: new Set(rows.map((r) => r.repo)).size > 1 }) : "",
@@ -2130,7 +2144,7 @@ async function publish(issue, workspace, command, signal, { only = [], text, che
     // Refused before anything is pushed, and back to the agent to reword: a description quietly
     // replaced by a generated one is worse than none (PEN-3024).
     text = { title: String(text.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200), body: stripAttribution(text.body).slice(0, 60_000) };
-    const leak = leakIn(`${text.title}\n${text.body}`);
+    const leak = leakIn(`${text.title}\n${text.body}`, { self: isMaintainerTask(issue.id) });
     if (leak) throw new UserError(`Not done: the PR title or description mentions "${leak}". The repository's reviewers mustn't see internal names, tools, task numbers or local paths; reword it and run the command again.`);
   }
   const notes = await leaveFinishedPrs(issue, workspace);
@@ -2209,7 +2223,8 @@ async function publishBranch(issue, full, r, command, rows, text) {
   if (r.branch === r.defaultBase ? !empty : !checkBranchName(r.branch, { base: r.defaultBase, defaultBranch: r.defaultBase })) throw new UserError(`not a branch name I'd publish`);
   // Only the commits being published: what's already on GitHub (other people's work) isn't ours to judge.
   const unpublishedMessages = (await git(r.path, "log", "--format=%B%x1e", r.branch, "--not", "--remotes=origin").catch(() => "")).split("\x1e");
-  const leaky = unpublishedMessages.find((m) => leaksInternal(m));
+  const self = isMaintainerTask(issue.id); // Pennyworth's own repository: its own words are fine (D-88)
+  const leaky = unpublishedMessages.find((m) => leaksInternal(m, { self }));
   if (r.unpublished.length && leaky) throw new UserError(`a commit message mentions internal names ("${leaky.split("\n")[0].slice(0, 80)}"). Ask me to reword it`);
   const url = await git(r.path, "remote", "get-url", "origin");
   let pushed = "";
@@ -2244,10 +2259,10 @@ async function publishBranch(issue, full, r, command, rows, text) {
   const diff = await git(r.path, "diff", `${from}...${r.branch}`).catch(() => "");
   const oneline = await git(r.path, "log", "--oneline", `${from}..${r.branch}`).catch(() => "");
   const subject = messages.at(-1)?.split("\n")[0] ?? full.title;
-  const fallbackTitle = prTitle(oneline, rows.filter((x) => !x.merged).length > 1 || leaksInternal(full.title) ? subject : full.title);
+  const fallbackTitle = prTitle(oneline, rows.filter((x) => !x.merged).length > 1 || leaksInternal(full.title, { self }) ? subject : full.title);
   const siblings = rows.filter((x) => x !== r && !x.merged);
   // The agent's own title and description (it knows the conversation), unless they mention internal names.
-  const own = text?.title && !leaksInternal(`${text.title}\n${text.body ?? ""}`) ? { title: String(text.title).slice(0, 200), body: String(text.body ?? "").slice(0, 60_000), generated: false } : undefined;
+  const own = text?.title && !leaksInternal(`${text.title}\n${text.body ?? ""}`, { self }) ? { title: String(text.title).slice(0, 200), body: String(text.body ?? "").slice(0, 60_000), generated: false } : undefined;
   const pr = own ?? await writePrDescription({
     cfg, repo: r.repo, base: r.base,
     request: [
@@ -2255,9 +2270,9 @@ async function publishBranch(issue, full, r, command, rows, text) {
       siblings.length ? `This pull request is one of ${siblings.length + 1} from this request; it covers only the branch \`${r.branch}\`${r.purpose ? ` (${r.purpose})` : ""}. Describe only its own changes.` : "",
       r.base !== r.defaultBase ? `It is stacked on \`${r.base}\`, which has its own pull request.` : "",
     ].filter(Boolean).join("\n\n"),
-    messages, stat, diff, report: siblings.length ? undefined : await lastReport(issue.id).catch(() => undefined), fallbackTitle,
+    messages, stat, diff, report: siblings.length ? undefined : await lastReport(issue.id).catch(() => undefined), fallbackTitle, self,
   });
-  const body = leaksInternal(pr.body) ? "" : pr.body;
+  const body = leaksInternal(pr.body, { self }) ? "" : pr.body;
   log("pr description", { issue: issue.identifier, branch: r.branch, generated: pr.generated, rejected: Boolean(pr.rejected), own: Boolean(own), ownRefused: Boolean(text?.title && !own) });
   const { stdout } = await execFileP(await findRealGh(), ["pr", "create", "--draft", "--repo", r.repo, "--head", r.branch, "--base", r.base, "--title", pr.title, "--body", body], { cwd: r.path }).catch((err) => {
     // gh's error message repeats the whole command line (PR body included): show stderr only.
@@ -2298,7 +2313,10 @@ async function repoPrs(slug) {
   return prs;
 }
 const branchDocs = (path) => branchGuidance(BRANCH_DOCS.map((f) => [f, existsSync(join(path, f)) ? readFileSync(join(path, f), "utf8") : ""]));
-const writable = (slug) => repoAllowed(normalizeRepo(slug), cfg.allowed_orgs);
+// The maintainer's tasks (D-88) write to its one repository and nowhere else; the others, to the user's orgs.
+const isMaintainerTask = (issueId) => Boolean(issueId) && state.get(`workflow:${issueId}`) === "maintainer";
+const sameRepo = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const writable = (slug, issueId) => (isMaintainerTask(issueId) ? sameRepo(normalizeRepo(slug)?.slug ?? slug, cfg.maintainer.repo) : repoAllowed(normalizeRepo(slug), cfg.allowed_orgs));
 
 /** Repositories this task works in besides its main one (D-41), remembered across runs. */
 function rememberRepos(issueId, slugs) {
@@ -2380,7 +2398,7 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   const path = await addRepo(workspace, repo.slug);
   rememberRepos(issue.id, [repo.slug]);
   log("repository added by the agent", { issue: issue.identifier, repo: repo.slug });
-  return `${repo.slug} is at ${path} (default branch ${await defaultBranch(path)})${writable(repo.slug) ? "" : ". It is read-only: changes there can't be published"}.`;
+  return `${repo.slug} is at ${path} (default branch ${await defaultBranch(path)})${writable(repo.slug, issue.id) ? "" : ". It is read-only: changes there can't be published"}.`;
 }, log, {
   status: agentStatus,
   push: (ctx, args) => agentPublish(ctx, "push", args),
@@ -2409,7 +2427,7 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
  */
 async function agentGh(ctx, args) {
   const argv = Array.isArray(args.args) ? args.args.map(String) : [];
-  const refusal = ghRefusal(argv);
+  const refusal = ctx.onlyRepo ? maintainerGhRefusal(argv, ctx.onlyRepo) : ghRefusal(argv);
   if (refusal) throw new Error(refusal);
   const asked = resolve(String(args.cwd || ctx.workspace));
   const cwd = asked === ctx.workspace || asked.startsWith(`${ctx.workspace}/`) ? asked : ctx.workspace;
@@ -2420,7 +2438,7 @@ async function agentGh(ctx, args) {
 async function repoInfo(workspace, { naming } = {}) {
   const out = [];
   for (const r of await workspaceRepos(workspace)) {
-    const info = { slug: r.slug, path: r.path, base: await defaultBranch(r.path), writable: writable(r.slug) };
+    const info = { slug: r.slug, path: r.path, base: await defaultBranch(r.path), writable: writable(r.slug, naming?.id) };
     if (naming && info.writable) {
       const examples = exampleBranches(await repoPrs(r.slug), { login: await login(), base: info.base });
       const guidance = branchDocs(r.path);
@@ -2442,7 +2460,7 @@ async function nameBranch(issue, { path, slug, base, messages = [] }) {
   const taken = async (name) => Boolean(await git(path, "branch", "--list", name)) || Boolean(await git(path, "ls-remote", "--heads", "origin", name).catch(() => ""));
   const { name, generated } = await chooseBranchName({
     cfg, repo: slug, base, defaultBranch: base, login: await login(), guidance: branchDocs(path), prs: await repoPrs(slug),
-    request: await prRequest(full), messages: cleanMessages(messages.join("\x1e")), title: leaksInternal(full.title) ? "" : full.title, taken,
+    request: await prRequest(full), messages: cleanMessages(messages.join("\x1e")), title: leaksInternal(full.title, { self: isMaintainerTask(issue.id) }) ? "" : full.title, taken,
   });
   log("branch named", { issue: issue.identifier, repo: slug, branch: name, generated });
   return name;
@@ -2520,7 +2538,7 @@ async function branchRows(issue, workspace) {
         b.pr_url = await openPrFor(r.slug, b.branch);
         if (b.pr_url) state.updateBranch(issue.id, r.slug, b.branch, { pr_url: b.pr_url });
       }
-      rows.push({ repo: r.slug, path: r.path, branch: b.branch, base: b.base, baseRef: await baseRef(r.path, { branch: b.branch, base: b.base, taskBranches }), defaultBase: base, purpose: b.purpose, unpublished: c.unpublished, stat: c.stat, onGitHub: c.onGitHub, pushed: b.pushed, prUrl: b.pr_url ?? undefined, merged: b.merged, writable: writable(r.slug), readOnly: !writable(r.slug) });
+      rows.push({ repo: r.slug, path: r.path, branch: b.branch, base: b.base, baseRef: await baseRef(r.path, { branch: b.branch, base: b.base, taskBranches }), defaultBase: base, purpose: b.purpose, unpublished: c.unpublished, stat: c.stat, onGitHub: c.onGitHub, pushed: b.pushed, prUrl: b.pr_url ?? undefined, merged: b.merged, writable: writable(r.slug, issue.id), readOnly: !writable(r.slug, issue.id) });
     }
   }
   return rows;

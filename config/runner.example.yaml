@@ -10,6 +10,11 @@ first_seen_lookback_minutes: 30
 # read-only: investigate and answer only (D-35).
 allowed_orgs: [your-org]
 
+# Pennyworth's own repository, for the maintainer role (Lucius, D-88): the one repository it works in
+# and opens PRs on. It's read-only to every other role unless its org is in allowed_orgs.
+# maintainer:
+#   repo: your-github-user/pennyworth
+
 # Runner-owned clones (repos/) and per-task worktrees (tasks/). Never your own checkouts.
 work_dir: ~/pennyworth
 state_dir: ~/.local/state/pennyworth-runner

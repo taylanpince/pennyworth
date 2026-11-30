@@ -102,6 +102,14 @@ if (step === "commit" || step === "clone-commit") {
   mkdirSync(join(process.cwd(), ".pennyworth/out"), { recursive: true });
   writeFileSync(join(process.cwd(), ".pennyworth/primer.md"), "# Wallet copy, mapped to the app\n\nWhere each string goes.\n");
   writeFileSync(join(process.cwd(), ".pennyworth/out/move-page.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+} else if (step === "self-commit") {
+  // The maintainer (D-88): a change in Pennyworth's own repository, which may name Pennyworth.
+  const self = join(process.cwd(), "pennyworth");
+  const sg = (...args) => spawnSync("git", ["-C", self, ...args], { stdio: "ignore" });
+  sg("switch", "-qc", "fix/runner-note", "origin/main");
+  writeFileSync(join(self, "NOTE.md"), "Pennyworth runs its own crew.\n");
+  sg("add", "NOTE.md");
+  sg("commit", "-qm", "docs: say how Pennyworth's crew works");
 } else if (step.startsWith("cad-v")) {
   mkdirSync(join(process.cwd(), ".pennyworth/out"), { recursive: true });
   for (const ext of ["glb", "step", "stl", "py", "json"]) writeFileSync(join(process.cwd(), `.pennyworth/out/bracket-${step.slice(4)}.${ext}`), "CAD fixture");

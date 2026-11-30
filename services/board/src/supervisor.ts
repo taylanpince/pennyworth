@@ -53,6 +53,8 @@ export function supervisorRefusal({ issue, bucket, agentName, assignees, parts, 
   if (bucket === "triage") return `${issue.identifier} is in Triage: the user hasn't sorted it yet`;
   const agent = assignees.find((a) => a.kind !== "me" && a.persona?.name.toLowerCase() === agentName.toLowerCase());
   if (!agent) return `no crew member is called ${agentName}: ${assignees.flatMap((a) => (a.kind !== "me" && a.persona ? [a.persona.name] : [])).join(", ")}`;
+  // The maintainer changes Pennyworth itself in public (D-88): only ever on the user's own word.
+  if (agent.workflow === "maintainer") return `${agent.persona!.name} works on Pennyworth itself, only when the user asks`;
   if (sourceOf(issue) === "supervisor") return `${issue.identifier} is your own report`;
   const label = (issue.labels ?? []).find((l) => SKIP.has(l.name));
   if (label) return `${issue.identifier} has the ${label.name} label: leave it to the user`;

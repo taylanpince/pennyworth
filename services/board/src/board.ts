@@ -38,6 +38,8 @@ export interface Assignee {
   persona?: Persona;
   /** The reviewer's own second model (D-80): its engine and model are the first reviewer. */
   second?: { engine: Engine; model: string };
+  /** A runner role's workflow, when it has one: "cad" (D-63) or "maintainer" (D-88). */
+  workflow?: string;
 }
 
 /** One of the runner's crew roles: set up as one (D-60), or an Engineer from before roles. */
@@ -121,11 +123,13 @@ export function assignees(agents: Agent[]): Assignee[] {
     const role = roleOf(a);
     const catalog = catalogOf(a);
     const second = roleSecond(a);
+    const workflow = (a.metadata as { role?: { workflow?: unknown } } | null | undefined)?.role?.workflow;
     out.push({
       key: a.id,
       kind: "engineer",
       name: a.name,
       ...(role ? { role } : {}),
+      ...(typeof workflow === "string" ? { workflow } : {}),
       engine: own.engine,
       engines: ENGINES,
       adapterType: a.adapterType,

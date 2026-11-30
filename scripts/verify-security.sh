@@ -367,11 +367,25 @@ grep -q 'join(homedir(), ".ssh"),' services/runner/src/config.mjs && grep -q 'jo
   && ! grep -qE 'exec ssh|spawn|execFile' services/runner/bin/git-ssh-no-push \
   && grep -qF "const m = String(command).match(/^git-upload-pack '\\/?([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+?)(?:\\.git)?\\/?'$/);" services/runner/src/gitproxy.mjs \
   && grep -qF 'if (req.host !== "github.com" || !repo) {' services/runner/src/gitproxy.mjs \
-  && grep -qF '  const refusal = ghRefusal(argv);' services/runner/src/main.mjs \
+  && grep -qF '  const refusal = ctx.onlyRepo ? maintainerGhRefusal(argv, ctx.onlyRepo) : ghRefusal(argv);' services/runner/src/main.mjs \
   && grep -qF '"--bind", taskHome.home, real, ...rw, ...ro, "--tmpfs", "/tmp"' services/runner/src/engines.mjs \
   && grep -qF 'const own = given.stateDir && given.sandbox?.credential_isolation !== "permissions" ? prepareHome(given, worktree) : undefined;' services/runner/src/engines.mjs \
   && pass "runner: jobs can't read credentials, Pennyworth's data or the Docker and systemd sockets, and each runs in its task's own home; their gh and git fetches go through the runner, reads only (D-86, D-87)" \
   || fail "runner: what jobs can read, or their way to GitHub, changed"
+# The maintainer (D-88) works on Pennyworth itself, in public: one repository, nothing private, no merges,
+# and the supervisor never assigns it. Each of these is the code's, not the prompt's.
+grep -qF 'export const MAINTAINER_TOOLS = ["gh", "status", "push", "pr", "engine", "ask", "later", "share", "reset", "cleanup"];' services/runner/src/maintainer.mjs \
+  && grep -qF 'const observing = observes(engine.kind) && !cad && !maint;' services/runner/src/main.mjs \
+  && grep -qF 'const crewCtx = maint ? undefined : await crewContext(full)' services/runner/src/main.mjs \
+  && grep -qF 'engine: maint ? "openrouter" : engine.kind' services/runner/src/main.mjs \
+  && grep -qF '...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {})' services/runner/src/main.mjs \
+  && grep -qF 'const refusal = ctx.onlyRepo ? maintainerGhRefusal(argv, ctx.onlyRepo) : ghRefusal(argv);' services/runner/src/main.mjs \
+  && grep -qF 'if (repo && ctx.onlyRepo && repo.toLowerCase() !== String(ctx.onlyRepo).toLowerCase()) {' services/runner/src/gitproxy.mjs \
+  && grep -qF 'const caches = cfg.publicOnly ? [] :' services/runner/src/engines.mjs \
+  && grep -qF 'if (isMaintainerTask(issue.id)) return void (await pc.comment(issue.id, "I don' services/runner/src/main.mjs \
+  && grep -qF 'if (agent.workflow === "maintainer") return' services/board/src/supervisor.ts \
+  && pass "runner: the maintainer reads nothing private, works in its one repository (gh and fetches too), never merges, and is never the supervisor's (D-88)" \
+  || fail "runner: what the maintainer can read, reach or do changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
 [ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
