@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { hiding } from "../src/engines.mjs";
+import { hiding, hostPath } from "../src/engines.mjs";
 import { bringCodexSession, homeOf, outside, prepareHome, syncCodexAuth } from "../src/home.mjs";
 
 describe("each task in its own home (D-87)", () => {
@@ -19,6 +19,13 @@ describe("each task in its own home (D-87)", () => {
     assert.ok(argv.includes(`--tmpfs ${dir}`)); // outside the user's home: still hidden
     assert.ok(!argv.includes(join(real, ".ssh"))); // inside it: gone with the home
     assert.ok(argv.indexOf(`--bind ${join(dir, "h")}`) < argv.indexOf(`--bind ${dir} ${dir}`)); // the home first, then what goes back in it
+  });
+
+  it("makes an engine's folder where the job sees it: the real one under a bound cache (PEN-6890)", () => {
+    const taskHome = { home: "/state/homes/PEN-1", binds: ["/home/u/.cache", "/home/u/pennyworth/tasks/PEN-1"], readOnly: [] };
+    assert.equal(hostPath("/home/u/.cache/opencode", taskHome, "/home/u"), "/home/u/.cache/opencode");
+    assert.equal(hostPath("/home/u/.local/share/opencode", taskHome, "/home/u"), "/state/homes/PEN-1/.local/share/opencode");
+    assert.equal(hostPath("/home/u/.cache/opencode", undefined, "/home/u"), "/home/u/.cache/opencode");
   });
 
   it("maps paths inside the job to the task's home on the host", () => {

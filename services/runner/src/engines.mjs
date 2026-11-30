@@ -136,6 +136,19 @@ export function privateReads(cfg) {
   }));
 }
 
+/** opencode's own folders: writable roots of the codex sandbox around it, so they must exist. */
+const OPENCODE_STATE = ["~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode", "~/.config/opencode"];
+
+/**
+ * Where a path inside a job lives on the host: in a folder bound back in (the shared caches), the
+ * real one; elsewhere under the user's home, the task's home (D-87). An engine folder made in the
+ * wrong one doesn't exist for the job, and codex sandbox fails on a missing writable root.
+ */
+export function hostPath(path, taskHome, real = homedir()) {
+  if (!taskHome || taskHome.binds.some((b) => path === b || path.startsWith(`${b}/`))) return path;
+  return outside(taskHome.home, path, real);
+}
+
 /** What no job may read: the gcloud and AWS sign-ins (D-48, D-59), and the rest of cfg.jobHidden (D-86). */
 export const hiddenPaths = (cfg) => [...(cfg.gcp?.hidden ?? []), ...(cfg.aws?.hidden ?? []), ...(cfg.jobHidden ?? [])];
 
@@ -208,7 +221,7 @@ function engineCommand({ cfg, engine, worktree, sessionId, lastMessageFile, gcp,
     const opencode = ["opencode", "run", "--format", "json", "--model", `openrouter/${engine.model}`];
     if (sessionId) opencode.push("--session", sessionId);
     // OS-level confinement for opencode's tools: Codex's sandbox around the whole process.
-    const stateRoots = ["~/.local/share/opencode", "~/.local/state/opencode", "~/.cache/opencode", "~/.config/opencode"].map(expand);
+    const stateRoots = OPENCODE_STATE.map(expand);
     return {
       argv: codexSandbox(cfg, worktree, stateRoots, opencode),
       env: {
@@ -298,6 +311,9 @@ export async function runAgent({ cfg: given, engine, shells, worktree, prompt, s
     };
     if (engine.kind === "codex") bringCodexSession(own.home, sessionId);
   }
+  // opencode's folders, where this job will see them (PEN-6890: ~/.cache/opencode was made in the
+  // task's home while the job sees the real, bound-in ~/.cache, and opencode never started).
+  if (engine.kind === "openrouter") for (const d of OPENCODE_STATE.map(expand)) mkdirSync(hostPath(d, taskHome), { recursive: true, mode: 0o700 });
   // In the workspace, which the job sees at the same path; a copy stays next to the log, as before.
   const lastMessageFile = own ? join(worktree, ".pennyworth", "last-message.md") : `${logPath}.last.md`;
   if (own) {
