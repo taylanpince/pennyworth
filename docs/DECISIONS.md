@@ -1021,6 +1021,7 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
 - **Codex's last message** is written in the workspace (`.pennyworth/last-message.md`), not the runner's logs folder (hidden since D-86), with a copy next to the log as before.
 - **Checked on the server, in a real job sandbox:** the home held only the task's things. The checkout, runner state, secrets, SSH key, gh login, Documents and the vault were absent. Git identity and commits, `gh` reads, private fetches and the caches worked. Real Claude Code and Codex calls authenticated and answered from inside the task's home.
 - **Still shared, on purpose:** the build caches (fast, and their contents are packages); the Codex sign-in (one account). The macOS permissions mode keeps the user's home with D-86's hidden list.
+- **Found in use (PEN-6890, 2026-11-30):** Linus's first reviews on the server failed in 1.5 seconds, `bwrap: Can't write data to file ~/.cache/opencode`. opencode's folders were made in the task's home, but inside the job `~/.cache` is the real, bound-in cache, where `~/.cache/opencode` didn't exist, and codex sandbox can't set up a missing writable root. `hostPath` now says where a path inside the job lives on the host: the real folder under a bound cache, else the task's home. Engine folders are made there, and a real opencode run on the server answered.
 
 ## D-88: Lucius, Pennyworth's own maintainer
 
