@@ -286,7 +286,7 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
             </button>
           ))}
           {mine && editable && !closed && (
-            <button className="task-tab add" onClick={() => (setAdding(!adding), setDetails(false))}>
+            <button className={`task-tab add${adding ? " adding" : ""}`} aria-pressed={adding} onClick={() => (setAdding(!adding), setDetails(false))}>
               + Add agent
             </button>
           )}
@@ -811,7 +811,8 @@ function AddAgent({ issue, board, onCancel, onAdded, toast }: { issue: IssueView
       <CrewPicker crew={crew} present={present} pick={pick} setPick={(k) => (setPick(k), setExecutor({}))} />
       {chosen && <ExecutorPicker assignee={chosen} value={executor} onChange={setExecutor} />}
       <textarea
-        autoFocus
+        // On a touch screen the keyboard would cover the crew before anyone is picked.
+        autoFocus={!matchMedia("(pointer: coarse)").matches}
         value={text}
         placeholder={pick ? `What should ${shortName(crew.find((a) => a.key === pick))} do? They see the description and what the others have found.` : "Pick someone first."}
         onChange={(e) => setText(e.target.value)}

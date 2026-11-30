@@ -719,7 +719,13 @@ kbd {
 .add-agent > * { flex: none; }
 /* Above the task's own scroll: on a phone it's taller than the screen, so it scrolls by itself. */
 .task-main > .add-agent { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.app.mobile .task-main > .add-agent { margin: 10px 16px 0; }
+/* On a phone it takes the task's place instead: the chat and its composer stay mounted, hidden, so a draft survives. */
+.app.mobile .task-main:has(> .add-agent) > :not(.add-agent) { display: none; }
+.app.mobile .task-main > .add-agent { flex: 1; margin: 0; padding: 14px 16px 0; border: 0; border-radius: 0; }
+.app.mobile .task-main > .add-agent > .row-end { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--surface-2); }
+.app.mobile .task-main > .add-agent > .row-end .btn { min-height: 40px; }
+.app.mobile .task-tabs:has(.adding) .task-tab.on { color: var(--muted); border-bottom-color: transparent; font-weight: normal; }
+.app.mobile .task-tab.add.adding { border-bottom-color: var(--accent); font-weight: 600; }
 .add-agent textarea, .new-task textarea { min-height: 76px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); outline: none; resize: vertical; }
 .add-agent textarea:focus, .new-task textarea:focus, .new-title:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .crew-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
