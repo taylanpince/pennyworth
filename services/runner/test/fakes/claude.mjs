@@ -32,6 +32,11 @@ const take = () => {
 await next();
 const prompt = take();
 log("claude", { argv: process.argv.slice(2), prompt, cad: { python: process.env.CAD_PYTHON, export: process.env.CAD_EXPORT, hasPrivateTokens: ["PRIMER_MCP_TOKEN", "SLACK_MCP_TOKEN", "GRAFANA_MCP_TOKEN", "GLEAN_MCP_TOKEN", "CLICKHOUSE_MCP_TOKEN"].some((key) => Boolean(process.env[key])), hasCloud: Boolean(process.env.CLOUDSDK_CONFIG || process.env.AWS_SHARED_CREDENTIALS_FILE) } });
+// "gone": the saved session doesn't exist (PEN-6664), so a resume fails the way Claude Code's does.
+if (process.argv.includes("--resume") && existsSync(process.env.FAKE_STEP) && readFileSync(process.env.FAKE_STEP, "utf8").trim().split("\n")[0] === "gone") {
+  process.stderr.write("No conversation found with session ID: session-1\n");
+  process.exit(1);
+}
 out({ type: "system", subtype: "init", session_id: "session-1" });
 // Usage like the real one's: each result carries the session's running totals (cost, modelUsage),
 // which a resumed session carries on from (D-62). Every result adds $0.25 and fixed tokens.
