@@ -1015,6 +1015,16 @@ async function publicRepo(slug) {
   return publicRepos.get(key) ?? undefined;
 }
 
+/** Whether a run failed because the session it resumed doesn't exist: each engine's own words for it. */
+const SESSION_GONE = /Session not found|No conversation found with session ID|no rollout found|thread\/(?:resume|start) failed: .*not found/i;
+function sessionGone(logPath) {
+  try {
+    return SESSION_GONE.test(readFileSync(logPath, "utf8").slice(-4000));
+  } catch {
+    return false;
+  }
+}
+
 async function dispatch(job) {
   const { issue } = job;
   // Comments that arrive while a turn waits join it: the agent reads them together.
@@ -1848,6 +1858,19 @@ async function startJob({ issue, instructions, event = false }) {
       state.updateTask(issue.id, { session_id: null });
       state.set(`restarted:${issue.id}`, String(result.context));
       log("session grew too long; the next turn starts afresh", { issue: issue.identifier, context: result.context });
+    }
+
+    // A saved session that no longer exists (left on another machine, an engine update) can only fail
+    // to resume, every time (PEN-6664). The same request goes again at once, as a fresh session with
+    // the whole conversation; that run isn't a resume, so it can't come back here.
+    if (resumed && result.code && !result.cancelled && sessionGone(logPath)) {
+      state.updateTask(issue.id, { session_id: null });
+      state.set(`restarted:${issue.id}`, "session-gone");
+      state.finishJob(jobId, "failed", "the saved session wasn't found; running again as a fresh session");
+      log("saved session not found; running again afresh", { issue: issue.identifier, engine: engine.kind });
+      queue.unshift({ issue, instructions, event });
+      saveQueue();
+      return; // finally: drainQueue() starts it
     }
 
     if (result.cancelled) {

@@ -789,6 +789,20 @@ watches:
     assert.ok(!existsSync(join(dir, "work/tasks/PEN-4/app")));
   });
 
+  it("starts afresh at once when the saved session is gone, without a failure for the user (PEN-6664)", async () => {
+    step("gone");
+    const before = claudeRuns().length;
+    const reply = await turn("Pick this up again where you left off.");
+    const runs = claudeRuns().slice(before);
+    assert.equal(runs.length, 2, `a failed resume, then a fresh run${context()}`);
+    assert.ok(runs[0].argv.includes("--resume"));
+    assert.ok(!runs[1].argv.includes("--resume"), "the second run is a fresh session");
+    assert.match(runs[1].prompt, /Pick this up again where you left off\./);
+    assert.ok(!partComments().slice(-3).some((c) => /Failed|exit code/.test(c)), "no failure shown");
+    assert.ok(reply);
+    step("none");
+  });
+
   it("runs the maintainer in Pennyworth's own repository alone, reading nothing private, and publishes there (D-88)", async () => {
     const issue = { id: "self-part", identifier: "PEN-77", title: "Explain the crew in a note", status: "todo", assigneeAgentId: "maintainer", assigneeUserId: null, createdByUserId: USER, createdByAgentId: null, labels: [], description: "Add a short note on how the crew works. (acme/app has a similar one.)" };
     step("self-commit\npennyworth repo acme/app\npennyworth task PEN-2\npennyworth merge https://github.com/self/pennyworth/pull/1\ngh pr list -R acme/app\ngh pr list -R self/pennyworth\npennyworth pr");
