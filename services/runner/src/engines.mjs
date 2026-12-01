@@ -19,7 +19,9 @@ function permissionProfile(cfg, worktree, stateRoots, network, native = false) {
     if (hidden.some((d) => root === d || root.startsWith(`${d}/`))) throw new Error("A sandbox writable root overlaps a hidden credential directory");
     filesystem[root] = "write";
   }
-  for (const dir of hidden) filesystem[dir] = "deny";
+  // A denied parent already hides its children. Codex's Linux sandbox cannot mount a
+  // missing child after masking its parent (e.g. the secrets folder and its AWS home).
+  for (const dir of hidden.filter((path) => !hidden.some((parent) => parent !== path && path.startsWith(parent.endsWith("/") ? parent : `${parent}/`)))) filesystem[dir] = "deny";
   const table = Object.entries(filesystem).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`).join(",");
   return [...(native ? ["-c", 'default_permissions="pennyworth-job"'] : ["-P", "pennyworth-job"]), "-c", `permissions.pennyworth-job={filesystem={${table}},network={enabled=${network}}}`];
 }
