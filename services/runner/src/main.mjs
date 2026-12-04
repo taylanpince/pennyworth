@@ -37,6 +37,7 @@ import { REPLY_MARKER, fence, prSnapshot, stateSection, threadEntries, threadSec
 import { authorize } from "./authorize.mjs";
 import { readBusy } from "./busy.mjs";
 import { boardMessage, formatSearch, memoryHash, memoryScope, recallMemory } from "./memory.mjs";
+import { pruneCache, pruneWorkspaces } from "./prune.mjs";
 import { engineKind, isRetry, jobUsage, usageFromEvents, usageFromLog } from "./usage.mjs";
 
 const execFileP = promisify(execFile);
@@ -112,8 +113,31 @@ async function poll() {
     lastMergeCheck = Date.now();
     await advanceMerges().catch((err) => log("merge check failed", { err: String(err.message ?? err).slice(0, 300) }));
   }
+  // Closed tasks' workspaces and unused cache clones (D-89), every few hours.
+  if (cfg.prune?.enabled !== false && Date.now() - Date.parse(state.get("prune:last") || 0) >= (cfg.prune?.interval_hours ?? 6) * 3_600_000) {
+    state.set("prune:last", new Date().toISOString());
+    await prune().catch((err) => log("prune failed", { err: String(err.message ?? err).slice(0, 300) }));
+  }
   state.set("last_poll", now);
   drainQueue();
+}
+
+/** Free disk (D-89): closed tasks' workspaces and homes, then cache clones nothing has used lately. */
+async function prune() {
+  const busy = (id) => running.has(id) || queue.some((q) => q.issue?.id === id);
+  const removed = await pruneWorkspaces({
+    cfg,
+    tasks: state.tasks(),
+    issue: (id) => pc.issue(id),
+    busy,
+    // A reopened task starts a fresh session: its engine's session went with the home.
+    forget: (id) => state.updateTask(id, { session_id: null }),
+    days: cfg.prune?.workspace_days ?? 14,
+    log,
+  });
+  // The cache only while nothing runs: a job starting now may be cloning from it.
+  const cache = running.size ? [] : pruneCache({ workDir: cfg.workDir, days: cfg.prune?.cache_days ?? 30, log });
+  if (removed.length || cache.length) log("pruned", { workspaces: removed.length, cache: cache.length });
 }
 
 // ------------------------------------------------------------------ recurring tasks (D-25)

@@ -536,6 +536,19 @@ function restartOpsMcp() {
   }
 }
 
+// Paperclip's own hourly database dumps (D-89). Its defaults (every hourly dump for 7 days, plus 4
+// weekly and a monthly) kept about 36G of dumps on the server. The history is in the off-machine
+// backup (D-58), which also trims these to the last day once a snapshot holds them; this is the
+// smallest Paperclip offers, for an install without one.
+const BACKUP_RETENTION = { dailyDays: 3, weeklyWeeks: 1, monthlyMonths: 1 };
+
+async function ensureBackupRetention() {
+  const { json } = await api("GET", "/api/instance/settings/general");
+  const current = json.backupRetention ?? {};
+  if (Object.entries(BACKUP_RETENTION).every(([k, v]) => current[k] === v)) return;
+  await api("PATCH", "/api/instance/settings/general", { backupRetention: BACKUP_RETENTION });
+  step(`Paperclip keeps its database dumps for ${BACKUP_RETENTION.dailyDays} days`);
+}
 
 // ------------------------------------------------------------------ main
 
@@ -551,6 +564,7 @@ if (keyChanged || cfgChanged) restartOpsMcp();
 ensureCodexConfig();
 await removeGatewayInstalls(company.id);
 await ensureRoutines(company.id, agents);
+await ensureBackupRetention();
 
 const codexAuth = execFileSafe(["compose", "exec", "-T", "-u", "node", "paperclip", "test", "-s", "/paperclip/.codex/auth.json"]);
 console.log("\nPaperclip is configured.");

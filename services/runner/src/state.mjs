@@ -89,6 +89,11 @@ export class State {
     return { ...row, engine: row.engine_json ? JSON.parse(row.engine_json) : undefined, shells: row.shells_json ? JSON.parse(row.shells_json) : undefined };
   }
 
+  /** Every task the runner has seen, for pruning closed tasks' workspaces (D-89). */
+  tasks() {
+    return this.db.prepare("SELECT issue_id, identifier, workspace, updated_at FROM tasks WHERE workspace IS NOT NULL").all();
+  }
+
   ensureTask(issueId, identifier) {
     const now = new Date().toISOString();
     this.db.prepare("INSERT OR IGNORE INTO tasks (issue_id, identifier, first_seen, updated_at) VALUES (?, ?, ?, ?)").run(issueId, identifier, now, now);

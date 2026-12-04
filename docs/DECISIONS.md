@@ -1040,3 +1040,13 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
 - **Only on the user's word:** the supervisor never assigns Lucius (`supervisorRefusal`, keyed on the role's workflow, not the name). Alfred passes on the user's own requests for changes to Pennyworth.
 - **Guardrails:** a Lucius PR that touches `.github/guardrails.txt`'s files is the role changing its own limits. His instructions say to do it only when asked, and to explain each such change. The `guardrails` label makes sure it's reviewed line by line.
 - **Setup:** the agent in `config/paperclip.yaml` (see the example), `maintainer.repo` in `config/runner.yaml`, and `node scripts/paperclip-setup.mjs`. The deploy runs setup when agent config changes.
+
+## D-89: Pruning workspaces, the repository cache and Paperclip's dumps
+
+- **Problem:** nothing removed anything. Every task's workspace kept full clones of every repository it touched, the runner's cache kept one more of each, and Paperclip kept every hourly database dump for a week (about 36G at 290MB each). On 2026-12-04 one task cloned an 85G Git LFS asset repository twice (cache and workspace) and filled the server's `/home`. Paperclip's database couldn't write its lock file, Paperclip restarted 256 times, and the board was down until the clones were deleted by hand.
+- **Decision:** the runner prunes, in code (`src/prune.mjs`), every `prune.interval_hours` (6):
+  - **A closed task's workspace and home** go once Paperclip says it's done or cancelled and neither the task (its update, completion, last activity) nor the runner has touched it for `prune.workspace_days` (14). A task that is running or queued, or that Paperclip can't be asked about, keeps its workspace. Its session is forgotten, so a task reopened later clones afresh and starts a new session with its conversation as context.
+  - **Cache clones** (`~/pennyworth/repos`) nothing has fetched for `prune.cache_days` (30), only while no job runs. Workspaces don't depend on the cache: their objects are hardlinked and their origin is GitHub.
+  - **Paperclip's dumps:** setup sets Paperclip's retention to its smallest (3 days, 1 week, 1 month), and the off-machine backup (D-58) deletes dumps over a day old once its snapshot has the newest. The newest always stays. The history is restic's.
+- **What goes with a workspace:** anything never pushed. That is the user's choice ("old workspaces of closed tasks should be deleted after a time period"); pushed branches and PRs are on GitHub.
+- **Not done:** a cap on a single clone's size or skipping LFS downloads. The task that did this was asked to leave that repository alone.
