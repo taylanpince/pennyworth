@@ -132,7 +132,7 @@ async function prune() {
     busy,
     // A reopened task starts a fresh session: its engine's session went with the home.
     forget: (id) => state.updateTask(id, { session_id: null }),
-    days: cfg.prune?.workspace_days ?? 14,
+    days: cfg.prune?.workspace_days ?? 7,
     log,
   });
   // The cache only while nothing runs: a job starting now may be cloning from it.

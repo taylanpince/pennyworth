@@ -158,7 +158,7 @@ merges:
 # for cache_days go too. Checked every interval_hours.
 prune:
   enabled: true
-  workspace_days: 14
+  workspace_days: 7
   cache_days: 30
   interval_hours: 6
 
