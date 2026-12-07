@@ -1,14 +1,12 @@
 // Host-side, one-time OAuth consent for the calendar-write Google sidecar.
 //
-//   node src/auth-calendar-write.ts <client_secret.json> <credentials file> [--email you@example.com] [--primary] [--freebusy] [--port 3131]
+//   node src/auth.ts <client_secret.json> <credentials file> [--email you@example.com] [--primary]
 //
 // Adds (or refreshes) one Google account in the multi-account credentials file. --email
 // pre-selects the account in Google's chooser; --primary makes it the account used for
 // Calendar and meeting documents (the first account is primary by default).
 //
-// Uses the installed-app loopback flow with PKCE. Requests calendar-write scopes only; --freebusy adds
-// calendar.events.freebusy (the Assistant's calendar, D-90). --port fixes the callback port, so a sign-in
-// on the server can be forwarded over SSH from the laptop's browser.
+// Uses the installed-app loopback flow with PKCE. Requests calendar-write scopes only.
 // Self-contained (no local imports) so it runs with Node's type stripping.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,11 +26,6 @@ const flag = (name: string) => {
   return v;
 };
 const loginHint = flag("--email");
-const fixedPort = Number(flag("--port") ?? 0);
-if (args.includes("--freebusy")) {
-  args.splice(args.indexOf("--freebusy"), 1);
-  SCOPES.push("https://www.googleapis.com/auth/calendar.events.freebusy");
-}
 const makePrimary = args.includes("--primary");
 if (makePrimary) args.splice(args.indexOf("--primary"), 1);
 const [clientFile, outFile] = args;
@@ -126,7 +119,7 @@ const server = createServer(async (req, res) => {
 });
 
 let redirectUri = "";
-server.listen(fixedPort, "127.0.0.1", () => {
+server.listen(0, "127.0.0.1", () => {
   const port = (server.address() as { port: number }).port;
   redirectUri = `http://127.0.0.1:${port}/callback`;
   const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");

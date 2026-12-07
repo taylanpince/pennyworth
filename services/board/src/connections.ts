@@ -155,7 +155,8 @@ export function connectionsView(i: ConnectionInputs): Connection[] {
       ...(c === null ? { detail: "calendar-mcp didn't answer" } : c?.detail ? { detail: c.detail } : {}),
       ...(c?.since ? { since: c.since } : {}),
       accounts: c?.account ? [{ label: c.account, state }] : [],
-      action: { kind: "command", command: "scripts/google-calendar-auth.sh --email you@example.com", note: "On the server; forward port 3131 from the laptop first (ssh -N -L 3131:127.0.0.1:3131)." },
+      // The main Google sign-in: Reconnect the primary account there once to allow calendar writes.
+      action: i.googleEnabled ? { kind: "panel", panel: "google" } : { kind: "command", command: "scripts/google-auth.sh --email you@example.com --primary" },
     });
   }
 

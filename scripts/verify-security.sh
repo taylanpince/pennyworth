@@ -144,10 +144,10 @@ for c in $containers; do
         && pass "github-mcp: only its secrets mounted" || fail "github-mcp has unexpected mounts: $mounts"
       ;;
     *calendar-mcp*)
-      # The Assistant's calendar writes (D-90): backplane only, nothing but its secrets.
+      # The Assistant's calendar writes (D-90): backplane only; its secrets and the Google sign-in, read-only.
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "calendar-mcp: no published ports" || fail "calendar-mcp publishes ports"
-      ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
-        && pass "calendar-mcp: only its secrets mounted" || fail "calendar-mcp has unexpected mounts: $mounts"
+      ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/credentials/google_oauth.json|false$' | grep -q . \
+        && pass "calendar-mcp: only its secrets and the Google sign-in (read-only) mounted" || fail "calendar-mcp has unexpected mounts: $mounts"
       ;;
     *board*)
       # 3120 is the trusted local board; 3121 (LAN, D-23) may be published, but only serves paired devices.
@@ -195,7 +195,13 @@ git ls-files --cached --others --exclude-standard | grep -qE '(^|/)(\.env|system
 
 echo "Capabilities (by construction)"
 pass "ops-mcp exposes no delete/replace/arbitrary-write tools (see services/ops-mcp/src/mcp/tools.ts)"
-pass "google-workspace-mcp requests only *.readonly scopes and has GET-only client code"
+# The primary account's consent adds the calendar's writes (D-90), used by calendar-mcp only; this service stays GET-only.
+[ "$(sed -n '/^export const SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -c 'readonly"')" = 3 ] \
+  && [ "$(sed -n '/^export const CALENDAR_WRITE_SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -oE '"https[^"]+"' | tr '\n' ' ')" = '"https://www.googleapis.com/auth/calendar.events" "https://www.googleapis.com/auth/calendar.events.freebusy" ' ] \
+  && ! grep -qE 'method: "(POST|PATCH|PUT|DELETE)"' services/google-workspace-mcp/src/workspace.ts \
+  && ! grep -q 'CALENDAR_WRITE_SCOPES\|calendar-assistant' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/main.ts \
+  && pass "google-workspace-mcp: read-only scopes, plus the calendar's two on the primary account for calendar-mcp; GET-only client code" \
+  || fail "google-workspace-mcp: its scopes or client code changed"
 # Slack: reads, plus saving a draft by exact name with fixed arguments; the name guard refuses every other write (D-46).
 grep -qF 'export const DRAFT_TOOL = "slack_send_message_draft";' services/slack-mcp/src/policy.ts && grep -qF 'export const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];' services/slack-mcp/src/policy.ts \
   && grep -qF 'upstreamArgs(name,' services/slack-mcp/src/main.ts && grep -qE '^const NEVER = /\(send\|post\|schedule' services/slack-mcp/src/policy.ts \
@@ -420,7 +426,7 @@ pass "no email/Slack/Telegram send tool is configured for any agent"
   && grep -qF 'if (calendarOnly && url.pathname !== "/internal/calendar/authorize") throw new HttpError(401, "unauthorized");' services/board/src/app.ts \
   && grep -qF "if (!isUsers(comment, me)) return { ok: false, reason: \"the comment it names isn't the user's own\" };" services/board/src/calendargate.ts \
   && ! grep -q 'calendar' <(sed -n '/^  google-workspace-mcp:/,/^  [a-z-]*:$/p' compose.yaml | grep -v CALENDAR_ID) \
-  && ! grep -rq 'calendar-mcp\|calendar_oauth' services/runner/src \
+  && ! grep -rq 'calendar-mcp\|CALENDAR_WRITE_SCOPES' services/runner/src \
   && pass "calendar-mcp: every write is checked against the user's comment by the board, only on events it made; jobs and the read-only connector never get it" \
   || fail "calendar-mcp: the check on calendar writes changed"
 

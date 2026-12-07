@@ -1,6 +1,7 @@
-// calendar-mcp (D-90): the Assistant's writes to the user's own calendar, a separate process and
-// credential from the read-only google-workspace-mcp. Every write is checked by the board first
-// (POST /internal/calendar/authorize: the comment it names must be the user's own and ask for it).
+// calendar-mcp (D-90): the Assistant's writes to the user's own calendar, a separate process from the
+// read-only google-workspace-mcp, on the main Google sign-in's primary account (mounted read-only here),
+// whose consent adds calendar.events and calendar.events.freebusy. Every write is checked by the board
+// first (POST /internal/calendar/authorize: the comment it names must be the user's own and ask for it).
 import { createServer, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
@@ -10,25 +11,30 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AssistantCalendar, CalendarRefused, CreateInput, DeleteInput, FreeBusyInput, UpdateInput, type Gate } from "./calendar-assistant.js";
-import type { StoredCredentials } from "./google.js";
+import { CALENDAR_WRITE_SCOPES, type StoredCredentials } from "./google.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "calendar-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
 const secret = (file: string | undefined) => (file ? readFileSync(file, "utf8").trim() : "");
 const mcpToken = secret(process.env.MCP_TOKEN_FILE);
 const gateToken = secret(process.env.CALENDAR_GATE_TOKEN_FILE);
 if (!mcpToken || !gateToken) throw new Error("MCP_TOKEN_FILE and CALENDAR_GATE_TOKEN_FILE are required");
-const credsFile = process.env.CALENDAR_CREDENTIALS_FILE ?? "/run/secrets/calendar_oauth";
+const credsFile = process.env.CALENDAR_CREDENTIALS_FILE ?? "/credentials/google_oauth.json";
 const board = (process.env.BOARD_URL ?? "http://board:3122").replace(/\/$/, "");
 const calendarId = process.env.CALENDAR_ID || "primary";
 const port = Number(process.env.PORT ?? 8094);
 
-type CredsFile = { client_id?: string; client_secret?: string; primary?: string; accounts?: Record<string, { refresh_token: string }> };
+type Account = { refresh_token: string; scopes?: string[]; client_id?: string; client_secret?: string };
+type CredsFile = { client_id?: string; client_secret?: string; primary?: string; accounts?: Record<string, Account> };
+/** The primary Google account, once its consent includes the calendar's writes; read on every call, so a Reconnect applies at once. */
 function account(): { email?: string; creds: StoredCredentials } {
   const c = JSON.parse(readFileSync(credsFile, "utf8")) as CredsFile;
   const email = c.primary;
   const a = email ? c.accounts?.[email] : undefined;
-  if (!c.client_id || !a?.refresh_token) throw new CalendarRefused("the calendar isn't signed in: run scripts/google-calendar-auth.sh");
-  return { email, creds: { client_id: c.client_id, client_secret: c.client_secret, refresh_token: a.refresh_token } };
+  const clientId = a?.client_id ?? c.client_id;
+  if (!clientId || !a?.refresh_token) throw new CalendarRefused("Google isn't signed in: the user connects it in Settings, Google");
+  if (!CALENDAR_WRITE_SCOPES.every((s) => a.scopes?.includes(s)))
+    throw new CalendarRefused(`calendar writes aren't allowed yet: the user reconnects ${email} in Settings, Google, once`);
+  return { email, creds: { client_id: clientId, client_secret: a.client_secret ?? c.client_secret, refresh_token: a.refresh_token } };
 }
 
 /** The board's check (D-90). It fails closed: no answer, no write. */
@@ -126,8 +132,8 @@ async function authStatus(): Promise<Record<string, unknown>> {
     body = { configured: true, state: "ok", account: a.email };
   } catch (err) {
     const msg = (err as Error).message;
-    const missing = /isn't signed in|ENOENT/.test(msg);
-    body = { configured: true, state: missing ? "missing" : /expired/.test(msg) ? "expired" : "unknown", ...(missing ? {} : { detail: msg.slice(0, 200) }) };
+    const missing = /isn't signed in|aren't allowed yet|ENOENT/.test(msg);
+    body = { configured: true, state: missing ? "missing" : /expired/.test(msg) ? "expired" : "unknown", detail: msg.slice(0, 200) };
   }
   body.since = prev && prev.state === body.state ? prev.since : new Date().toISOString();
   status = { at: Date.now(), body };

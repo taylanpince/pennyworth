@@ -1,5 +1,6 @@
-# Optional (D-90): the Assistant writes your own calendar on your word. Add to COMPOSE_FILE after
-# scripts/google-calendar-auth.sh. Its own credential; the read-only google-workspace-mcp never gets it.
+# Optional (D-90): the Assistant writes your own calendar on your word. Add to COMPOSE_FILE, then Reconnect
+# the primary Google account once in Settings: its consent adds calendar.events and calendar.events.freebusy.
+# A service of its own, so the agents with google-workspace-mcp's tools never reach a calendar write.
 # (compose.calendar-write.yaml is the personal instance's Family calendar, create-only; don't use both.)
 services:
   paperclip:
@@ -24,10 +25,13 @@ services:
     environment:
       MCP_TOKEN_FILE: /run/secrets/calendar_mcp_token
       CALENDAR_GATE_TOKEN_FILE: /run/secrets/calendar_gate_token
-      CALENDAR_CREDENTIALS_FILE: /run/secrets/calendar_oauth
+      CALENDAR_CREDENTIALS_FILE: /credentials/google_oauth.json
       CALENDAR_ID: "${GOOGLE_WRITE_CALENDAR_ID:-primary}"
       BOARD_URL: http://board:3122
-    secrets: [calendar_mcp_token, calendar_gate_token, calendar_oauth]
+    # The main Google sign-in, read-only here: google-workspace-mcp writes it on a Reconnect, read again on every call.
+    volumes:
+      - ${PENNYWORTH_SECRETS_DIR}/google_oauth.json:/credentials/google_oauth.json:ro
+    secrets: [calendar_mcp_token, calendar_gate_token]
     dns: [1.1.1.1, 8.8.8.8]   # see paperclip
     networks: [backplane, egress]
 secrets:
@@ -35,5 +39,3 @@ secrets:
     file: ${PENNYWORTH_SECRETS_DIR}/calendar_mcp_token
   calendar_gate_token:
     file: ${PENNYWORTH_SECRETS_DIR}/calendar_gate_token
-  calendar_oauth:
-    file: ${PENNYWORTH_SECRETS_DIR}/calendar_oauth.json

@@ -1,5 +1,5 @@
-// The user's own calendar, written by the Assistant on the user's word (D-90). A separate credential
-// from the read-only connector (calendar.events and calendar.events.freebusy only), one fixed calendar,
+// The user's own calendar, written by the Assistant on the user's word (D-90). The main Google sign-in's
+// primary account (its consent adds calendar.events and calendar.events.freebusy), one fixed calendar,
 // and no write without the board's check that a comment of the user's asks for it. Events it makes
 // carry a private marker; only those can be changed or deleted, so the user's own events, and events
 // other people organized, are never touched.
@@ -106,7 +106,7 @@ export class AssistantCalendar {
       signal: AbortSignal.timeout(15_000),
     });
     const t = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
-    if (!res.ok || !t.access_token) throw new CalendarRefused(t.error === "invalid_grant" ? "the calendar sign-in expired: the user reconnects it (Settings, Google Calendar)" : `Google's sign-in failed (${t.error ?? res.status})`);
+    if (!res.ok || !t.access_token) throw new CalendarRefused(t.error === "invalid_grant" ? "the Google sign-in expired: the user reconnects it in Settings, Google" : `Google's sign-in failed (${t.error ?? res.status})`);
     return t.access_token;
   }
 
