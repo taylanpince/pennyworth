@@ -33,6 +33,7 @@ host (Linux, systemd user services)
     ├── paperclip              127.0.0.1:3100 only; Codex agents (read-only sandbox, no shell)
     ├── ops-mcp                no Internet route; SQLite state; the only Obsidian writer; reference docs (read-only)
     ├── google-workspace-mcp   Calendar, Drive, Docs, Gmail: read-only scopes, GET requests only
+    ├── calendar-mcp           optional: events on your calendar when you ask Alfred, checked against your comment
     ├── slack-mcp              proxy to Slack's official MCP server: reads, plus drafts you send yourself
     ├── telegram-mcp           your own Telegram session, reads only; new messages arrive live
     ├── primer-mcp             proxy to your organization's Primer: read documents, publish when you ask
@@ -252,7 +253,7 @@ Then drop a transcript into your transcripts folder, or have a Meet call that pr
 | Slack Scout | every 30 min in work hours | Slack read/search; Paperclip task search/create/update/close |
 | Telegram Scout | every 30 min in work hours | Telegram read (your chats) and mention candidates; Paperclip task search/create/update/close |
 | Inbox Agent | every 30 min in work hours: one task per Gmail thread labelled `pennyworth` (archived or not), closed when the label is removed | Gmail read/search; Paperclip task search/create/update/close |
-| Assistant (Alfred) | when assigned, and on your task replies | Slack/Telegram/Docs/Drive/Calendar read; Glean search; reference docs; Primer read + publish when asked; GitHub issues/PRs read + comment and open issues when asked; Jira and Confluence read + Jira issues opened, edited, commented on and moved when asked; ClickHouse SELECT queries; Cloudflare read; notes read + meeting-note corrections; your writing voice guide, with lessons added when you ask; cached web search; Paperclip tasks |
+| Assistant (Alfred) | when assigned, and on your task replies | Slack/Telegram/Docs/Drive/Calendar read; Glean search; reference docs; Primer read + publish when asked; GitHub issues/PRs read + comment and open issues when asked; Jira and Confluence read + Jira issues opened, edited, commented on and moved when asked; calendar events and invitations when asked (optional, D-90); ClickHouse SELECT queries; Cloudflare read; notes read + meeting-note corrections; your writing voice guide, with lessons added when you ask; cached web search; Paperclip tasks |
 | Writer (Ursula) | drafts, Slack drafts, Primer documents and agendas | Alfred's reading tools; Slack drafts and Primer publishing only |
 | Engineer (Ada), Reviewer (Linus), Security (Whit), SRE (Grace) | never woken: roles the runner works as, on the engine you pick | none (the runner does the work) |
 | Maintainer (Lucius) | never woken: the runner's role for changes to Pennyworth itself, as PRs in `maintainer.repo` (config/runner.yaml) | none, and no private reads (D-88) |

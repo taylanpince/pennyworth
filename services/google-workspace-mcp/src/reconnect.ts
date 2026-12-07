@@ -1,16 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { CredentialsFile } from "./accounts.js";
-import { SCOPES } from "./google.js";
+import { scopesFor } from "./google.js";
 
 /**
  * Re-consent for an account whose sign-in expired, started from the board (D-36). The same
- * installed-app loopback flow as src/auth.ts (PKCE, read-only scopes, the client on file), except the
+ * installed-app loopback flow as src/auth.ts (PKCE, the same scopes, the client on file), except the
  * board's loopback address receives Google's redirect and hands the code back here. Only this
  * service sees the refresh token.
  */
 export class Reconnect {
-  private readonly pending = new Map<string, { verifier: string; redirectUri: string; account: string; expires: number }>();
+  private readonly pending = new Map<string, { verifier: string; redirectUri: string; account: string; scopes: string[]; expires: number }>();
 
   constructor(
     private readonly credsPath: string,
@@ -40,13 +40,15 @@ export class Reconnect {
     for (const [k, p] of this.pending) if (p.expires < now) this.pending.delete(k);
     const verifier = randomBytes(48).toString("base64url");
     const state = randomBytes(24).toString("base64url");
-    this.pending.set(state, { verifier, redirectUri, account, expires: now + this.ttlMs });
+    // The primary account (or the first one, which becomes primary) also allows the calendar's writes (D-90).
+    const scopes = scopesFor(creds.primary ? creds.primary.toLowerCase() === account.toLowerCase() : true);
+    this.pending.set(state, { verifier, redirectUri, account, scopes, expires: now + this.ttlMs });
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     url.search = new URLSearchParams({
       client_id: creds.client_id,
       redirect_uri: redirectUri,
       response_type: "code",
-      scope: SCOPES.join(" "),
+      scope: scopes.join(" "),
       access_type: "offline",
       prompt: "consent",
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
@@ -69,7 +71,7 @@ export class Reconnect {
     const tokens = (await res.json()) as { refresh_token?: string; access_token?: string; scope?: string; error?: string };
     if (!res.ok || !tokens.refresh_token || !tokens.access_token) throw new ReconnectError(`Google refused the sign-in: ${tokens.error ?? res.status}`);
     const granted = (tokens.scope ?? "").split(" ").filter(Boolean);
-    const extra = granted.filter((s) => !SCOPES.includes(s) && !["openid", "email", "profile"].includes(s));
+    const extra = granted.filter((s) => !p.scopes.includes(s) && !["openid", "email", "profile"].includes(s));
     if (extra.length) throw new ReconnectError(`unexpected scopes granted (${extra.join(", ")}); nothing saved`);
     const email = await this.emailFor(tokens.access_token);
     // The chooser can sign in as someone else; that must not replace (or add) a different account.

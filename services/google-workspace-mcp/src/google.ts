@@ -1,11 +1,23 @@
 import { readFileSync } from "node:fs";
 
-/** Read-only scopes requested at consent time. Nothing here can modify Google data. */
+/** Read-only scopes requested at consent time, for every account. Nothing in this service modifies Google data. */
 export const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
   "https://www.googleapis.com/auth/drive.readonly",
   "https://www.googleapis.com/auth/gmail.readonly",
 ];
+
+/**
+ * Asked of the primary account only, for calendar-mcp (D-90): the Assistant's events on the user's calendar,
+ * each checked by the board against the user's comment. This service never uses them (its client code is GET-only).
+ */
+export const CALENDAR_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy",
+];
+
+/** The scopes an account's consent asks for: the primary's add the calendar's writes. */
+export const scopesFor = (primary: boolean) => (primary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES] : SCOPES);
 
 export interface StoredCredentials {
   client_id: string;

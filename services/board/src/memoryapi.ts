@@ -8,6 +8,7 @@ import { z } from "zod";
 import { BadRequest, RUNNER_MARKER, displayText, personaOf } from "./board.js";
 import { GLOBAL, KINDS, MemoryRefused, SCOPE, STATUSES, type Memory, type MemoryStore } from "./memory.js";
 import type { Agent, Comment, Issue, Paperclip } from "./paperclip.js";
+import { SUPERVISOR_MARKER } from "./supervisor.js";
 
 /** Words that ask an agent to keep something for later (checked on the user's comment, hidden markers stripped). */
 export const REMEMBER_INTENT = /\b(remember|memori[sz]e|keep in mind|note (this|that)|from now on|going forward|next time|in (the )?future|always|never)\b/i;
@@ -85,10 +86,13 @@ export async function rememberGate(pc: Paperclip, issue: Issue, commentId: strin
   return { ok: true, comment };
 }
 
-/** A part's description as a comment, when the user wrote it themselves (created with their key, by no agent, without a source marker). */
-function ownInstructions(issue: Issue, me: string): Comment | undefined {
+/**
+ * A part's description as a comment, when the user wrote it themselves (created with their key, by no agent, without a
+ * source marker). The supervisor's parts are created with the user's key too, but her instructions aren't the user's (D-76).
+ */
+export function ownInstructions(issue: Issue, me: string): Comment | undefined {
   const text = issue.description ?? "";
-  if (!issue.parentId || issue.createdByUserId !== me || issue.createdByAgentId || /<!--\s*source:/.test(text)) return undefined;
+  if (!issue.parentId || issue.createdByUserId !== me || issue.createdByAgentId || /<!--\s*source:/.test(text) || text.includes(SUPERVISOR_MARKER) || text.includes(RUNNER_MARKER)) return undefined;
   return { id: issue.id, body: text, authorType: "user", authorUserId: me, authorAgentId: null, createdAt: issue.createdAt } as Comment;
 }
 

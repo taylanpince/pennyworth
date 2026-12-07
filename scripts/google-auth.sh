@@ -8,7 +8,8 @@
 #   scripts/google-auth.sh            (reuses the client on file, or prompts for client ID and secret)
 #
 # Needs a "Desktop app" OAuth client from a Google Cloud project with the Calendar API
-# and Drive API enabled. Requests only calendar.events.readonly and drive.readonly.
+# and Drive API enabled. Requests read-only scopes; the --primary account also allows calendar
+# writes (calendar.events, calendar.events.freebusy), used only by calendar-mcp (D-90).
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
@@ -46,4 +47,5 @@ fi
 node services/google-workspace-mcp/src/auth.ts "$client" "$out" "${extra[@]}"
 chmod 0600 "$out"
 docker compose up -d --force-recreate google-workspace-mcp
-echo "Google connected (read-only). Verify with scripts/healthcheck.sh"
+docker compose config --services 2>/dev/null | grep -qx calendar-mcp && docker compose up -d --force-recreate calendar-mcp
+echo "Google connected. Verify with scripts/healthcheck.sh"

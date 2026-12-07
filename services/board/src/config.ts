@@ -57,6 +57,8 @@ export interface Config {
   jira?: { url: string; token: string };
   /** primer-mcp's sign-in endpoints (D-66): off unless the token file exists. */
   primer?: { url: string; token: string };
+  /** calendar-mcp (D-90): its check on the internal API and its sign-in state; off unless the gate token file exists. */
+  calendar?: { url: string; token: string };
   /** The off-machine backup's status file (D-58), written by scripts/backup.sh --offsite. */
   backupStatus: string;
 }
@@ -90,6 +92,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     buildkite: buildkiteConfig(env),
     jira: jiraConfig(env),
     primer: primerConfig(env),
+    calendar: calendarConfig(env),
     backupStatus: env.BOARD_BACKUP_STATUS ?? join(dirname(env.BOARD_DB ?? "/data/board/board.sqlite"), "backup.json"),
   };
 }
@@ -146,6 +149,14 @@ function primerConfig(env: NodeJS.ProcessEnv): Config["primer"] {
   const file = env.PRIMER_AUTH_TOKEN_FILE ?? "/run/secrets/primer_auth_token";
   if (!existsSync(file)) return undefined;
   return { url: (env.PRIMER_SERVICE_URL ?? "http://primer-mcp:8084").replace(/\/+$/, ""), token: readFileSync(file, "utf8").trim() };
+}
+
+function calendarConfig(env: NodeJS.ProcessEnv): Config["calendar"] {
+  const file = env.CALENDAR_GATE_TOKEN_FILE ?? "/run/secrets/calendar_gate_token";
+  if (!existsSync(file)) return undefined;
+  const token = readFileSync(file, "utf8").trim();
+  if (token.length < 32) throw new Error(`${file}: token too short`);
+  return { url: (env.CALENDAR_MCP_URL ?? "http://calendar-mcp:8094").replace(/\/+$/, ""), token };
 }
 
 function internalConfig(env: NodeJS.ProcessEnv): Config["internal"] {
