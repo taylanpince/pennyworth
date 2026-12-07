@@ -50,7 +50,7 @@ describe("the Assistant's calendar (D-90)", () => {
     const cal = new AssistantCalendar("primary", () => creds, allowing(asked), g.fetcher);
     const out = await cal.create(event);
     expect(out).toMatchObject({ created: true, invited: true, meet: "https://meet.google.com/x" });
-    expect(asked).toEqual([{ issue: "PEN-12", comment: "c-1", action: "create", summary: "Design review", attendees: 2 }]);
+    expect(asked).toEqual([{ issue: "PEN-12", comment: "c-1", action: "create", key: "PEN-12-design-review", summary: "Design review", attendees: 2 }]);
     const post = g.calls.find((c) => c.method === "POST")!;
     expect(post.url).toMatch(/\/calendars\/primary\/events\?sendUpdates=all&conferenceDataVersion=1$/);
     expect(post.body).toMatchObject({ attendees: event.attendees, extendedProperties: { private: { [MARKER]: "1", pennyworthTask: "PEN-12" } } });
@@ -86,11 +86,15 @@ describe("the Assistant's calendar (D-90)", () => {
     const moved = { task: "PEN-12", comment: "c-2", start: { dateTime: "2026-12-11T10:00:00+01:00" }, end: { dateTime: "2026-12-11T10:30:00+01:00" } };
     expect(await cal.update({ ...moved, event_id: "mine0000" })).toMatchObject({ updated: true, notified: true });
     expect(g.calls.find((c) => c.method === "PATCH")!.url).toMatch(/sendUpdates=all/);
+    // Taking every guest off still tells them, so their copies go.
+    expect(await cal.update({ task: "PEN-12", comment: "c-2", event_id: "mine0000", attendees: [] })).toMatchObject({ notified: true });
+    expect(g.calls.filter((c) => c.method === "PATCH").at(-1)!.url).toMatch(/sendUpdates=all/);
     for (const id of ["users000", "theirs00"]) await expect(cal.update({ ...moved, event_id: id })).rejects.toThrow(/only events Pennyworth made/);
     await expect(cal.delete({ task: "PEN-12", comment: "c-3", event_id: "users000" })).rejects.toThrow(/only events Pennyworth made/);
     await expect(cal.update({ task: "PEN-12", comment: "c-2", event_id: "mine0000", start: moved.start })).rejects.toThrow(/both start and end/);
-    expect(await cal.delete({ task: "PEN-12", comment: "c-3", event_id: "mine0000" })).toMatchObject({ deleted: true, notified: true });
-    expect(asked.map((a) => a.action)).toEqual(["update", "delete"]);
+    // The guests were all removed above: cancelling now tells no one, and there's no one to tell.
+    expect(await cal.delete({ task: "PEN-12", comment: "c-3", event_id: "mine0000" })).toMatchObject({ deleted: true, notified: false });
+    expect(asked.map((a) => [a.action, a.key])).toEqual([["update", "mine0000"], ["update", "mine0000"], ["delete", "mine0000"]]);
     expect(g.events.users000).toBeDefined();
   });
 

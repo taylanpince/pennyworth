@@ -4,7 +4,7 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { RUNNER_MARKER } from "../src/board.js";
-import { AFFIRM, CALENDAR_CAPS, CALENDAR_INTENT } from "../src/calendargate.js";
+import { AFFIRM, CALENDAR_CAPS, asksFor } from "../src/calendargate.js";
 import { rememberGate } from "../src/memoryapi.js";
 import type { Comment, Issue, Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
@@ -58,8 +58,9 @@ describe("the calendar check (D-90)", () => {
       req.on("error", reject);
       req.end(JSON.stringify(body));
     });
+  let keys = 0;
   const ask = (issue: Issue, c: { id: string }, over: Record<string, unknown> = {}) =>
-    call("/internal/calendar/authorize", { issue: issue.identifier, comment: c.id, action: "create", summary: "Design review", attendees: 2, ...over }, GATE);
+    call("/internal/calendar/authorize", { issue: issue.identifier, comment: c.id, action: "create", key: `req-${++keys}`, summary: "Design review", attendees: 2, ...over }, GATE);
 
   it("opens only the calendar check with calendar-mcp's token", async () => {
     const task = make({ assigneeUserId: ME });
@@ -68,7 +69,7 @@ describe("the calendar check (D-90)", () => {
     expect((await call("/internal/calendar/authorize", {}, "x".repeat(64))).status).toBe(401);
     // The bridge's token still opens everything, this route too.
     const asked = comment(task.id, "Schedule a design review with Ana and Ben next week", { user: ME });
-    expect((await call("/internal/calendar/authorize", { issue: task.identifier, comment: asked.id, action: "create", summary: "x", attendees: 0 }, TOKEN)).json).toEqual({ ok: true });
+    expect((await call("/internal/calendar/authorize", { issue: task.identifier, comment: asked.id, action: "create", key: "k", summary: "x", attendees: 0 }, TOKEN)).json).toEqual({ ok: true });
   });
 
   it("allows the user's own recent comment that asks for it, on the task or from a part", async () => {
@@ -88,9 +89,12 @@ describe("the calendar check (D-90)", () => {
     const supervisor = comment(task.id, `Schedule a call with everyone ${SUPERVISOR_MARKER}`, { user: ME });
     const old = comment(task.id, "Schedule a call with everyone", { user: ME, at: new Date(Date.now() - 4 * 86_400_000).toISOString() });
     const unrelated = comment(task.id, "Thanks, this looks right.", { user: ME });
+    const undated = comment(task.id, "Schedule a call with everyone", { user: ME, at: "not a date" });
+    const future = comment(task.id, "Schedule a call with everyone", { user: ME, at: new Date(Date.now() + 86_400_000).toISOString() });
+    for (const c of [undated, future]) expect((await ask(task, c)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/no usable date/) });
     for (const c of [byAgent, runner, supervisor]) expect((await ask(task, c)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/isn't the user's own/) });
     expect((await ask(task, old)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/more than 3 days old/) });
-    expect((await ask(task, unrelated)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/doesn't ask for anything on the calendar/) });
+    expect((await ask(task, unrelated)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/doesn't ask to put something on the calendar/) });
     // A comment on another of the user's tasks isn't this task's word.
     const other = make({ assigneeUserId: ME });
     issues.push(other);
@@ -98,31 +102,101 @@ describe("the calendar check (D-90)", () => {
     expect((await ask(task, elsewhere)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/isn't on this task/) });
   });
 
-  it("takes a short yes as an answer to the agent's proposal just before it, and only then", async () => {
+  it("takes a whole-comment yes only right after an agent's question proposing that action", async () => {
     const task = make({ assigneeUserId: ME });
     issues.push(task);
     comment(task.id, "Thursday 15:00 works for Ana and Ben. Shall I send the invite for the design review?", { agent: ALFRED });
     const yes = comment(task.id, "Yes, go ahead", { user: ME });
     expect((await ask(task, yes)).json).toEqual({ ok: true });
-    comment(task.id, "Here's the summary of the doc.", { agent: ALFRED });
-    const yes2 = comment(task.id, "ok", { user: ME });
-    expect((await ask(task, yes2)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/isn't an answer to a calendar proposal/) });
+    // The same yes doesn't allow another action than the one proposed.
+    expect((await ask(task, yes, { action: "delete", key: "evt" })).json).toMatchObject({ ok: false });
+    const no = (reason: RegExp) => ({ ok: false, reason: expect.stringMatching(reason) });
+    // Not a question, not an agent's, a runner's, or not about the calendar: the yes allows nothing.
+    for (const [before, by] of [
+      ["Done, I cancelled the Figma subscription.", { agent: ALFRED }],
+      ["I've scheduled the deploy for Friday, CI is green.", { agent: ALFRED }],
+      [`Shall I schedule the deploy for Friday 09:00? ${RUNNER_MARKER}`, { user: ME }],
+      ["Here's the summary of the doc. Want the long version?", { agent: ALFRED }],
+    ] as const) {
+      comment(task.id, before, by);
+      const ok = comment(task.id, "ok", { user: ME });
+      expect((await ask(task, ok)).json).toMatchObject(no(/doesn't answer an agent's question/));
+    }
+    // A yes with more to say isn't a bare yes.
+    comment(task.id, "Shall I book Thursday 15:00 with Ana?", { agent: ALFRED });
+    const more = comment(task.id, "yes, please rewrite the second paragraph", { user: ME });
+    expect((await ask(task, more)).json).toMatchObject(no(/doesn't ask to put something on the calendar/));
   });
 
-  it("caps guests, and writes per comment", async () => {
+  it("binds the comment to the action it asks for", async () => {
+    const task = make({ assigneeUserId: ME });
+    issues.push(task);
+    const book = comment(task.id, "Schedule a design review with Ana next Tuesday", { user: ME });
+    const cancel = comment(task.id, "Cancel the sync on Friday", { user: ME });
+    const move = comment(task.id, "Move the review to 4pm", { user: ME });
+    expect((await ask(task, book)).json).toEqual({ ok: true });
+    expect((await ask(task, book, { action: "delete", key: "e1" })).json).toMatchObject({ ok: false });
+    expect((await ask(task, cancel, { action: "delete", key: "e1" })).json).toEqual({ ok: true });
+    expect((await ask(task, cancel)).json).toMatchObject({ ok: false });
+    expect((await ask(task, move, { action: "update", key: "e2" })).json).toEqual({ ok: true });
+    expect((await ask(task, move, { action: "delete", key: "e2" })).json).toMatchObject({ ok: false });
+  });
+
+  it("caps guests per event and per comment, writes per comment and per day; a retry counts once", async () => {
     const task = make({ assigneeUserId: ME });
     issues.push(task);
     const asked = comment(task.id, "Set up the weekly sync for the team", { user: ME });
-    expect((await ask(task, asked, { attendees: CALENDAR_CAPS.attendees + 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/guests/) });
-    for (let i = 0; i < CALENDAR_CAPS.perComment; i++) expect((await ask(task, asked)).json).toEqual({ ok: true });
-    expect((await ask(task, asked)).json).toMatchObject({ ok: false, reason: expect.stringMatching(/at most 10/) });
+    expect((await ask(task, asked, { attendees: CALENDAR_CAPS.attendees + 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/guests on one event/) });
+    // A failed write tried again is the same write.
+    for (let i = 0; i < 5; i++) expect((await ask(task, asked, { key: "same", attendees: 0 })).json).toEqual({ ok: true });
+    for (let i = 1; i < CALENDAR_CAPS.perComment; i++) expect((await ask(task, asked, { attendees: 0 })).json).toEqual({ ok: true });
+    expect((await ask(task, asked, { attendees: 0 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/at most 10/) });
+    expect((await ask(task, asked, { key: "same", attendees: 0 })).json).toEqual({ ok: true });
+    const guests = comment(task.id, "Invite the whole team to three planning meetings next week", { user: ME });
+    expect((await ask(task, guests, { attendees: 25 })).json).toEqual({ ok: true });
+    expect((await ask(task, guests, { attendees: 25 })).json).toEqual({ ok: true });
+    expect((await ask(task, guests, { attendees: 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/50 guests in all/) });
+    // 10 + 2 so far today; fill the day with fresh comments up to 40.
+    let used = 12;
+    while (used < CALENDAR_CAPS.perDay) {
+      const c = comment(task.id, `Book ${used} minutes with Ana tomorrow`, { user: ME });
+      for (let i = 0; i < CALENDAR_CAPS.perComment && used < CALENDAR_CAPS.perDay; i++, used++) expect((await ask(task, c, { attendees: 0 })).json).toEqual({ ok: true });
+    }
+    const late = comment(task.id, "Book 15 minutes with Ben tomorrow", { user: ME });
+    expect((await ask(task, late, { attendees: 0 })).status).toBe(429);
   });
 
-  it("reads intent from the user's words", () => {
-    for (const t of ["schedule a 1:1 with Sam", "Book a room", "put it on my calendar", "invite Ana", "reschedule to Friday", "cancel the sync", "block two hours for focus time"]) expect(CALENDAR_INTENT.test(t)).toBe(true);
-    for (const t of ["looks good to me", "rewrite the second paragraph"]) expect(CALENDAR_INTENT.test(t)).toBe(false);
-    for (const t of ["yes", "Yes please, go ahead", "👍", "send it"]) expect(AFFIRM.test(t)).toBe(true);
-    expect(AFFIRM.test("no, not this week")).toBe(false);
+  it("reads an ask for the calendar only from a verb for that action and something on a calendar", () => {
+    const yes = (t: string, a: "create" | "update" | "delete" = "create") => expect(asksFor(t, a), t).toBe(true);
+    const no = (t: string, a: "create" | "update" | "delete" = "create") => expect(asksFor(t, a), t).toBe(false);
+    yes("schedule a 1:1 with Sam");
+    yes("Can you book 30 minutes with Ana on Thursday?");
+    yes("put it on my calendar");
+    yes("Invite Ana and Ben to a design review next week");
+    yes("block two hours for focus time tomorrow");
+    yes("reschedule it to Friday", "update");
+    yes("move the review to 4pm", "update");
+    yes("cancel the sync", "delete");
+    // The reviewers' false positives (PEN-8152): ordinary words, past tenses, read questions.
+    for (const t of [
+      "FYI this is blocked by the vendor, moving the ticket to next sprint",
+      "blockchain roadmap",
+      "move the ticket to done",
+      "I cancelled the subscription",
+      "book recommendation",
+      "invite me to review",
+      "put it on the list",
+      "the call dropped",
+      "What's on my calendar tomorrow morning?",
+      "When is the sync with Ana?",
+      "looks good to me",
+      "rewrite the second paragraph",
+    ])
+      for (const a of ["create", "update", "delete"] as const) no(t, a);
+    no("cancel the sync", "create");
+    no("schedule a 1:1 with Sam", "delete");
+    for (const t of ["yes", "Yes please, go ahead", "👍", "send it", "ok, thanks"]) expect(AFFIRM.test(t), t).toBe(true);
+    for (const t of ["no, not this week", "perfect", "great", "yes, please rewrite the second paragraph", "ok but make it 4pm"]) expect(AFFIRM.test(t), t).toBe(false);
   });
 });
 

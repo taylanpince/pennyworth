@@ -458,7 +458,8 @@ services:
       MCP_TOKEN_FILE: /run/secrets/calendar_mcp_token
       CALENDAR_GATE_TOKEN_FILE: /run/secrets/calendar_gate_token
       CALENDAR_CREDENTIALS_FILE: /credentials/google_oauth.json
-      CALENDAR_ID: "${GOOGLE_WRITE_CALENDAR_ID:-primary}"
+      # Its own variable: GOOGLE_WRITE_CALENDAR_ID is the Family calendar's (compose.calendar-write.yaml).
+      CALENDAR_ID: "${PENNYWORTH_CALENDAR_ID:-primary}"
       BOARD_URL: http://board:3122
     volumes:
       # google-workspace-mcp writes it on a Reconnect; read again on every call.

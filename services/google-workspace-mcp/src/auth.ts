@@ -109,7 +109,12 @@ const server = createServer(async (req, res) => {
   }
   const granted = (tokens.scope ?? "").split(" ");
   const unexpected = granted.filter((s) => s && !REQUESTED.includes(s) && !["openid", "email", "profile"].includes(s));
-  if (unexpected.length) console.warn("warning: unexpected scopes granted:", unexpected.join(", "));
+  if (unexpected.length) {
+    // Like the board's Reconnect: nothing is saved with more access than was asked for.
+    res.writeHead(400).end("unexpected scopes granted; nothing saved (see terminal)");
+    console.error("unexpected scopes granted, nothing saved:", unexpected.join(", "));
+    process.exit(1);
+  }
   const email = await emailFor(tokens.access_token!);
   const creds = await existingCreds(client.client_id, client.client_secret);
   creds.client_id = client.client_id;
@@ -143,6 +148,6 @@ server.listen(Number(process.env.GOOGLE_AUTH_PORT ?? 0), "127.0.0.1", () => {
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString();
-  console.log("Open this URL in your browser and approve read-only access:\n");
+  console.log(makePrimary ? "Open this URL in your browser and approve read-only access, plus calendar events for the Assistant:\n" : "Open this URL in your browser and approve read-only access:\n");
   console.log(auth.toString());
 });

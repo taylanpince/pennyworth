@@ -64,6 +64,8 @@ export interface GateRequest {
   issue: string;
   comment: string;
   action: "create" | "update" | "delete";
+  /** Which write this is (the create's request_id, the event changed), so a retry counts once against the caps. */
+  key: string;
   summary: string;
   attendees: number;
 }
@@ -135,7 +137,7 @@ export class AssistantCalendar {
   async create(raw: unknown) {
     const a = CreateInput.parse(raw);
     const { task, comment, request_id, meet, ...event } = a;
-    await this.allow({ issue: task, comment, action: "create", summary: a.summary, attendees: a.attendees?.length ?? 0 });
+    await this.allow({ issue: task, comment, action: "create", key: request_id, summary: a.summary, attendees: a.attendees?.length ?? 0 });
     // The same request makes the same event: a retry finds it instead of making a second one.
     const id = createHash("sha256").update(`pennyworth:${request_id}`).digest("hex");
     const fingerprint = createHash("sha256").update(JSON.stringify({ ...event, meet: Boolean(meet) })).digest("hex");
@@ -162,18 +164,20 @@ export class AssistantCalendar {
     const { task, comment, event_id, meet, ...changes } = a;
     const ev = await this.own(event_id);
     const attendees = (a.attendees ?? ev.attendees ?? []).length;
-    await this.allow({ issue: task, comment, action: "update", summary: a.summary ?? ev.summary ?? "", attendees });
+    // Guests taken off the event are told too: Google only updates (or cancels) a guest's copy when notified.
+    const notify = attendees > 0 || (ev.attendees?.length ?? 0) > 0;
+    await this.allow({ issue: task, comment, action: "update", key: event_id, summary: a.summary ?? ev.summary ?? "", attendees });
     const body = { ...changes, ...(meet && !ev.hangoutLink ? { conferenceData: { createRequest: { requestId: createHash("sha256").update(`${event_id}:meet`).digest("hex").slice(0, 40), conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}) };
-    const res = await this.call(`${this.events}/${encodeURIComponent(event_id)}?sendUpdates=${attendees ? "all" : "none"}&conferenceDataVersion=1`, { method: "PATCH", body: JSON.stringify(body) });
+    const res = await this.call(`${this.events}/${encodeURIComponent(event_id)}?sendUpdates=${notify ? "all" : "none"}&conferenceDataVersion=1`, { method: "PATCH", body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`Calendar update failed (${res.status}): ${await googleError(res)}`);
-    return { ...result((await res.json()) as GoogleEvent), updated: true, notified: attendees > 0 };
+    return { ...result((await res.json()) as GoogleEvent), updated: true, notified: notify };
   }
 
   async delete(raw: unknown) {
     const a = DeleteInput.parse(raw);
     const ev = await this.own(a.event_id);
     const attendees = ev.attendees?.length ?? 0;
-    await this.allow({ issue: a.task, comment: a.comment, action: "delete", summary: ev.summary ?? "", attendees });
+    await this.allow({ issue: a.task, comment: a.comment, action: "delete", key: a.event_id, summary: ev.summary ?? "", attendees });
     const res = await this.call(`${this.events}/${encodeURIComponent(a.event_id)}?sendUpdates=${attendees ? "all" : "none"}`, { method: "DELETE" });
     if (!res.ok && res.status !== 410) throw new Error(`Calendar delete failed (${res.status}): ${await googleError(res)}`);
     return { id: ev.id, deleted: true, notified: attendees > 0 };
