@@ -42,7 +42,7 @@ services:
         PENNYWORTH_BOARD_TOKEN="$$(cat /run/secrets/board_internal_token)"
         PENNYWORTH_WHATSAPP_MCP_TOKEN="$$(cat /run/secrets/whatsapp_mcp_token 2>/dev/null || true)"
         PENNYWORTH_CALENDAR_WRITE_TOKEN="$$(cat /run/secrets/calendar_write_token 2>/dev/null || true)"
-        PENNYWORTH_CALENDAR_MCP_TOKEN="$$(cat /run/secrets/calendar_mcp_token 2>/dev/null || true)"
+        PENNYWORTH_CALENDAR_MCP_TOKEN="$$(cat /run/secrets/calendar_mcp_token)"
         && exec /usr/bin/tini -- docker-entrypoint.sh "$$@"
       - paperclip
     command: ["node", "--import", "./server/node_modules/tsx/dist/loader.mjs", "server/dist/index.js"]
@@ -85,6 +85,8 @@ services:
       - jira_mcp_token
       # The Assistant's Buildkite reads (D-82).
       - buildkite_mcp_token
+      # The Assistant's calendar writes (D-90).
+      - calendar_mcp_token
       # The board's internal API, for the Assistant's task_schedule / task_recurring (D-25).
       - board_internal_token
     pids_limit: 2048
@@ -442,6 +444,33 @@ services:
 
   # GitHub issues and pull requests: read, and comment or open issues in GITHUB_COMMENT_ORGS (D-39, D-42). Holds
   # the user's gh token; services/github-mcp/src/github.ts allows only those requests.
+  # The Assistant's events on the user's calendar (D-90): the main Google sign-in's primary account, read-only here,
+  # writing only once a Reconnect has added the calendar's scopes, and only after the board checks the user's comment.
+  # A service of its own, so the agents with google-workspace-mcp's tools never reach a calendar write.
+  calendar-mcp:
+    <<: *hardening
+    image: pennyworth/google-workspace-mcp:local
+    build: ./services/google-workspace-mcp
+    command: [node, dist/src/calendar-main.js]
+    user: "${PUID:-1000}:${PGID:-100}"
+    read_only: true
+    environment:
+      MCP_TOKEN_FILE: /run/secrets/calendar_mcp_token
+      CALENDAR_GATE_TOKEN_FILE: /run/secrets/calendar_gate_token
+      CALENDAR_CREDENTIALS_FILE: /credentials/google_oauth.json
+      CALENDAR_ID: "${GOOGLE_WRITE_CALENDAR_ID:-primary}"
+      BOARD_URL: http://board:3122
+    volumes:
+      # google-workspace-mcp writes it on a Reconnect; read again on every call.
+      - ${PENNYWORTH_SECRETS_DIR}/google_oauth.json:/credentials/google_oauth.json:ro
+    secrets:
+      - calendar_mcp_token
+      - calendar_gate_token
+    dns: [1.1.1.1, 8.8.8.8]   # see paperclip
+    networks:
+      - backplane
+      - egress
+
   github-mcp:
     <<: *hardening
     build: ./services/github-mcp
@@ -505,6 +534,7 @@ services:
       - jira_auth_token     # Jira's accounts: state, adding and removing one (D-69); not the MCP tokens
       - primer_auth_token   # Primer sign-in state and sign-in only (D-66); not the MCP tokens
       - buildkite_auth_token # Buildkite sign-in state and sign-in only (D-82); not the MCP token
+      - calendar_gate_token  # calendar-mcp asking the board to check a write, and its sign-in state for Settings (D-90)
     ports:
       - "127.0.0.1:3120:3120"
       # LAN listener; loopback-only unless .env sets BOARD_LAN_BIND=0.0.0.0 (e.g. with BOARD_LAN_PORT=80).
@@ -536,6 +566,10 @@ networks:
         - subnet: ${PENNYWORTH_EGRESS_SUBNET:-10.231.1.0/24}
 
 secrets:
+  calendar_mcp_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/calendar_mcp_token
+  calendar_gate_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/calendar_gate_token
   paperclip_auth_secret:
     file: ${PENNYWORTH_SECRETS_DIR:?set PENNYWORTH_SECRETS_DIR in .env}/paperclip_auth_secret
   paperclip_agent_jwt_secret:

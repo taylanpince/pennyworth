@@ -141,7 +141,7 @@ export function connectionsView(i: ConnectionInputs): Connection[] {
     action: i.googleEnabled ? { kind: "panel", panel: "google" } : { kind: "command", command: "scripts/google-auth.sh --email you@example.com --primary" },
   });
 
-  // The Assistant's calendar writes (D-90): only where compose.calendar.yaml is on.
+  // The Assistant's calendar writes (D-90): wherever calendar-mcp's gate token is set.
   if (i.calendarEnabled) {
     const c = i.calendar;
     const state: ConnectionState = !c ? "unknown" : c.state === "ok" ? "ok" : c.state === "missing" ? "off" : c.state === "expired" ? "attention" : "unknown";

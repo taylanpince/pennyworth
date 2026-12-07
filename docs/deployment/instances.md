@@ -44,7 +44,7 @@ Add the optional Compose file, build the Google image and start `calendar-write-
 
 Google's scope covers more than one calendar; the fixed-calendar restriction is enforced by this connector, not by the OAuth grant.
 
-For the Assistant writing your own (work) calendar, with guests, changes to its own events and every write checked against your comment, use `compose.calendar.yaml` and Reconnect the primary Google account in Settings instead (D-90). Don't run both. Calendar creation is distinct from booking a restaurant or appointment with a provider.
+For the Assistant writing your own (work) calendar, with guests, changes to its own events and every write checked against your comment, Reconnect the primary Google account in Settings instead: `calendar-mcp` is part of the main stack (D-90). Calendar creation is distinct from booking a restaurant or appointment with a provider.
 
 ## Slack
 

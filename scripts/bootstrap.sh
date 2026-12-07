@@ -50,7 +50,7 @@ gen_secret paperclip_agent_jwt_secret
 gen_secret ops_mcp_token
 gen_secret google_mcp_token
 gen_secret google_auth_token     # the board's Google sign-in state and reconnect (D-36)
-gen_secret calendar_mcp_token    # the Assistant's calendar writes, compose.calendar.yaml (D-90)
+gen_secret calendar_mcp_token    # the Assistant's calendar writes, calendar-mcp (D-90)
 gen_secret calendar_gate_token   # calendar-mcp asking the board to check a write; Settings reading its state
 gen_secret slack_mcp_token
 gen_secret slack_mcp_read_token    # the runner's Engineer jobs, /mcp/read on 127.0.0.1:3125 (D-51)

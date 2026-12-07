@@ -65,7 +65,7 @@ mcp_servers:
     url: http://buildkite-mcp:8093/mcp
     bearer_token_env_var: PENNYWORTH_BUILDKITE_MCP_TOKEN
   # Your own calendar, written on your word (D-90): events with guests and Meet, and changes to the ones it made;
-  # the board checks every write against your comment. Needs compose.calendar.yaml; the Assistant only.
+  # the board checks every write against your comment. Off until the primary Google account is Reconnected; the Assistant only.
   calendar:
     url: http://calendar-mcp:8094/mcp
     bearer_token_env_var: PENNYWORTH_CALENDAR_MCP_TOKEN

@@ -25,7 +25,7 @@ host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is 
     ├── ops-mcp              TypeScript: transcripts, matcher, vault writer, routing, review replies, tasks; reference docs (D-38);
     │                        the user's writing voice guide, lessons added on their word (D-47)
     ├── google-workspace-mcp read-only Calendar/Drive/Docs/Gmail, multi-account; sign-in state and board reconnect (D-36)
-    ├── calendar-mcp         optional (compose.calendar.yaml): the Assistant's events on the user's own calendar, guests and Meet,
+    ├── calendar-mcp         the Assistant's events on the user's own calendar, guests and Meet,
     │                        changes only to events it made, free/busy; the main Google sign-in's primary account (read-only
     │                        mount, write scopes on that account only); every write checked by the board
     │                        against the user's comment (/internal/calendar/authorize, D-90)
@@ -344,7 +344,8 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **The board decides, not the prompt.** calendar-mcp asks `/internal/calendar/authorize` before every create, change or cancel, and writes nothing without `{ ok: true }`. The comment must be the user's own, on the task or its family, under three days old, and ask for the calendar, or be a short yes right after an agent's calendar proposal (`calendargate.ts`). Never let a write skip `allow()`, never let calendar-mcp's token open another internal route, and never give the tools to a scout, the Writer or a job: scouts and jobs read untrusted messages, and an invitation goes out as the user.
 - **Only events it made change:** the private `pennyworth` extended property marks them. Don't widen update or delete to the user's own events or to events others organized.
 - **One sign-in, a separate service.** The user wanted no second Google login: the primary account's consent adds `calendar.events` and `calendar.events.freebusy` (`CALENDAR_WRITE_SCOPES` in `google.ts`, mirrored in `auth.ts`), secondary accounts never get them. google-workspace-mcp holds that token but must stay GET-only and never import the calendar code (`verify-security.sh`); calendar-mcp mounts `google_oauth.json` read-only and refuses until the primary's recorded scopes include both. After the scopes change, the user Reconnects the primary account once in Settings.
-- `compose.calendar-write.yaml` is a personal instance's Family calendar (create-only, never `primary`): a different service. Don't run both.
+- **Nothing to run on the server.** calendar-mcp is in `compose.yaml`; its two tokens come from `bootstrap.sh`, or from `deploy.sh` when a commit brings them (add any new internal token to that list); it does nothing until the primary account is Reconnected in Settings. A deploy runs the `apply` it already loaded, so a token a commit needs for its own deploy has to exist first.
+- `compose.calendar-write.yaml` is a personal instance's Family calendar (create-only, never `primary`): a different service with its own credential.
 
 ### Memory (D-61)
 
