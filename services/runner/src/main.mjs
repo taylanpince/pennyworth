@@ -560,11 +560,17 @@ async function handleCliWakes(issue, comments, engineerIds, recent) {
   for (const c of stale) state.markHandled(c.id, issue.id);
   const wakes = waiting.filter((c) => !stale.includes(c));
   if (!wakes.length) return;
+  // A turn the user didn't start: behind the automation switch (D-75), like a watch's or a follow-up's. It waits.
+  if (!automation("followUps")) return;
   if (await handsOff(issue)) return;
   if (waitingOnUser(comments, Paperclip.isUserInstruction)) return;
-  // A sub-task an agent proposed waits for the user's go-ahead (D-24): a local agent's note isn't one.
   const full = await pc.issue(issue.id);
-  if (isAgentSubtask(full) && !state.get(`approved:${issue.id}`)) return void wakes.forEach((c) => state.markHandled(c.id, issue.id));
+  const description = String(full.description ?? "");
+  // The supervisor's part starts as hers first (startSupervised), so her hold on publishing (D-76) is in place.
+  if (description.includes(SUPERVISOR_MARKER) && !state.get(`supervised:${issue.id}`)) return;
+  // A sub-task an agent proposed waits for the user's go-ahead (D-24), and the runner's own parts (a review round)
+  // run when the runner says: a local agent's note starts neither.
+  if ((isAgentSubtask(full) && !state.get(`approved:${issue.id}`)) || description.includes(RUNNER_MARKER)) return void wakes.forEach((c) => state.markHandled(c.id, issue.id));
   for (const c of wakes) state.markHandled(c.id, issue.id);
   log("local agent wake", { issue: issue.identifier, comments: wakes.length });
   await dispatch({ issue: refOf(issue), instructions: cliWakeInstructions(wakes.map((c) => stripHidden(c.body).trim())), event: "local" });
@@ -2365,7 +2371,8 @@ async function publishBranch(issue, full, r, command, rows, text) {
  */
 async function prRequest(full) {
   // A local agent's description (D-91) is no request for the PR's wording.
-  const own = [full.title, requestFrom(full) || (fromCli(full.description) ? "" : stripHidden(full.description ?? "").trim())].filter(Boolean).join("\n\n");
+  // A task a local agent wrote (D-91) is no request for the PR's wording: neither its description nor its title.
+  const own = fromCli(full.description) ? requestFrom(full) : [full.title, requestFrom(full) || stripHidden(full.description ?? "").trim()].filter(Boolean).join("\n\n");
   if (!isAgentSubtask(full)) return own;
   const parent = await pc.issue(full.parentId).catch(() => undefined);
   const parentText = parent ? ownRequest(parent) : "";

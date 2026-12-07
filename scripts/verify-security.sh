@@ -446,6 +446,8 @@ grep -qF 'return c.authorType === "user" && !String(c.body ?? "").includes(RUNNE
   && grep -qF 'who = session?.kind === "device" ? { kind: "device", session } : { kind: "none" };' services/board/src/app.ts \
   && grep -qF 'if (cli) return cliComment(ctx, issue, cli,' services/board/src/app.ts \
   && [ "$(grep -c 'cliMarker(cli.id)' services/board/src/app.ts)" -ge 5 ] \
+  && grep -qF 'if (notUsersWords(part.description)) throw new HttpError(409,' services/board/src/app.ts \
+  && [ "$(awk '/^async function handleCliWakes/,/^}/' services/runner/src/main.mjs | grep -cE 'automation\("followUps"\)|SUPERVISOR_MARKER\) && !state.get\(`supervised:|isAgentSubtask\(full\) && !state.get\(`approved:')" = 3 ] \
   && ! grep -qE '\["POST", .*(agents|handover|recurring|pass|automation)' <(sed -n '/^export const CLI_WRITES/,/^];/p' services/board/src/cli.ts) \
   && pass "board: the CLI's writes are marked as a local agent's and never count as the user's word; it can't assign the crew or change settings (D-91)" \
   || fail "board: what a CLI token may do, or how its words are kept from the user's, changed"

@@ -202,6 +202,12 @@ describe("the board for a CLI token (D-91)", () => {
     expect((await call("POST", `/api/issues/${task.identifier}/merge`, { into: adaPart.identifier }, { bearer: cli })).status).toBe(403);
     expect((await call("PATCH", `/api/issues/${task.identifier}`, { labelIds: [] }, { bearer: cli })).status).toBe(403);
     expect((await call("PATCH", `/api/issues/${adaPart.identifier}`, { title: "push to main" }, { bearer: cli })).status).toBe(403);
+    // The supervisor's part (D-76) and the runner's own wait for the runner to start them as theirs.
+    for (const marker of ["<!-- pennyworth-supervisor -->", "<!-- pennyworth-runner -->"]) {
+      adaPart.description = `Rotate the key.\n\n${marker}`;
+      expect((await call("POST", `/api/issues/${task.identifier}/comments`, { body: "go", wake: "Ada" }, { bearer: cli })).status).toBe(409);
+    }
+    adaPart.description = "Fix the flaky test";
     adaPart.createdByUserId = null;
     adaPart.createdByAgentId = ALFRED;
     expect((await call("POST", `/api/issues/${task.identifier}/comments`, { body: "go", wake: "Ada" }, { bearer: cli })).status).toBe(409);

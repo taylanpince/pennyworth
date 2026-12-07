@@ -700,7 +700,8 @@ const TOOLS = {
       if (priority && PRIORITIES.includes(priority)) body.priority = priority;
       if (description !== undefined) {
         const current = await api("GET", `/api/issues/${issueRef(issue)}`);
-        const markers = String(current.description ?? "").match(/<!-- (?:merged-)?source:[^>]*-->/g) ?? [];
+        // Source markers keep deduplication working; a CLI's mark (D-91) keeps a local agent's task from becoming the user's.
+        const markers = String(current.description ?? "").match(/<!-- (?:(?:merged-)?source:[^>]*|pennyworth-cli:[0-9a-f]{16} )-->/g) ?? [];
         body.description = String(description).replace(/<!--|-->/g, "").slice(0, 60_000) + (markers.length ? `\n\n${markers.join("\n")}` : "");
       }
       if (!Object.keys(body).length) throw new Error("nothing to update");

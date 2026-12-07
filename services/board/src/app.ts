@@ -213,8 +213,9 @@ export function createApp(opts: AppOptions): Server {
     if (!part || closedIssue(part)) throw new HttpError(409, `${nameOf(agent)} has no open part on ${issue.identifier}: add them on the board first`);
     // An Engineer sub-task an agent proposed waits for the user's go-ahead (D-24); a local agent can't give it.
     if (part.createdByAgentId && !part.createdByUserId) throw new HttpError(409, `${part.identifier} waits for your go-ahead on the board`);
-    // The runner's own parts (a cross-model review round) take turns only when the runner starts them.
-    if (String(part.description ?? "").includes(RUNNER_MARKER)) throw new HttpError(409, `${part.identifier} is the runner's own part: write on the task instead`);
+    // The runner's own parts (a cross-model review round) and the supervisor's (D-76, whose publishing the runner holds
+    // when it starts them) take turns only when the runner starts them; nor does a part a CLI wrote.
+    if (notUsersWords(part.description)) throw new HttpError(409, `${part.identifier} isn't a part you gave ${nameOf(agent)}: write on the task instead`);
     await pc.addComment(part.id, `${text}\n\n${cliMarker(cli.id)}\n${CLI_WAKE}`);
     log.info({ issue: issue.identifier, part: part.identifier, agent: nameOf(agent), device: cli.device }, "CLI comment for an agent");
     return { ...(await issueView(issue.id)), ...(part.id !== issue.id ? { movedTo: part.identifier } : {}) };
@@ -428,7 +429,7 @@ export function createApp(opts: AppOptions): Server {
           const live = m.issues.length === 1 ? busy.map.get(m.issues[0]!.identifier) : undefined;
           if (live?.said && !live.queued) return [m.agent, { text: live.said, at: live.saidAt ?? new Date().toISOString() }];
           const c = m.issues.length === 1 ? await pc.latestComment(m.issues[0]!.id).catch(() => undefined) : undefined;
-          const view = c && commentView(c, ctx.me, ctx.agents);
+          const view = c && commentView(c, ctx.me, ctx.agents, cliNames());
           return [m.agent, view && view.author.kind !== "me" ? { text: summaryOf(c.body), at: c.createdAt } : null];
         }),
       ),

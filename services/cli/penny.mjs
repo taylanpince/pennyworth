@@ -226,7 +226,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Task text is other people's: no escape sequences reach the terminal from it. */
 export const plain = (s) => String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
 
-export async function run(argv, { env = process.env, stdout = (s) => process.stdout.write(`${plain(s)}\n`), stderr = (s) => process.stderr.write(`${s}\n`), fetchImpl = fetch, pollMs } = {}) {
+export async function run(argv, { env = process.env, stdout = (s) => process.stdout.write(`${plain(s)}\n`), stderr = (s) => process.stderr.write(`${plain(s)}\n`), fetchImpl = fetch, pollMs } = {}) {
   const { _: args, flags } = parseArgs(argv);
   const [cmd, ...rest] = args;
   const json = (v) => stdout(JSON.stringify(v, null, 2));
@@ -380,7 +380,7 @@ function safeUser() {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === (await import("node:fs")).realpathSync(process.argv[1])) {
   run(process.argv.slice(2)).catch((err) => {
-    process.stderr.write(`penny: ${err.message}\n`);
+    process.stderr.write(`penny: ${plain(err.message)}\n`);
     process.exit(err instanceof Usage ? 2 : 1);
   });
 }
