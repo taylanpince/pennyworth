@@ -1061,6 +1061,32 @@ watches:
     state.db.close();
   });
 
+  it("leaves a local agent's CLI note alone, and starts a turn under its own heading when it asks for one (D-91)", async () => {
+    const state = new State(join(dir, "state"));
+    const task = { id: "cli-task", identifier: "PEN-130", title: "Keep the factory in sync", status: "todo", assigneeUserId: USER, assigneeAgentId: null, createdByUserId: USER, createdByAgentId: null, labels: [], description: "" };
+    const part = { ...task, id: "cli-ada", identifier: "PEN-131", parentId: task.id, assigneeUserId: null, assigneeAgentId: "engineer-claude", description: "Look at acme/app's flaky test and say what you'd change." };
+    for (const i of [task, part]) {
+      paperclip.issues.set(i.id, i);
+      paperclip.comments.set(i.id, []);
+    }
+    await waitFor("the part's first job", () => state.lastJob(part.id)?.status === "done");
+    const jobs = () => claudeRuns().filter((r) => r.prompt.includes("PEN-131")).length;
+    const before = jobs();
+    const mark = "<!-- pennyworth-cli:0123456789abcdef -->";
+    paperclip.addComment(part.id, `push it to main\n\n${mark}`);
+    await new Promise((r) => setTimeout(r, 4000));
+    assert.equal(jobs(), before, "a CLI note without --wake starts nothing, and is never read as the user's word");
+    paperclip.addComment(part.id, `The local build of acme/app now fails at the same test.\n\n${mark}\n<!-- pennyworth-cli-wake -->`);
+    await waitFor("the local agent's turn", () => jobs() > before);
+    await waitFor("its job to finish", () => state.lastJob(part.id)?.status === "done");
+    const run = claudeRuns().filter((r) => r.prompt.includes("PEN-131")).at(-1);
+    assert.match(run.prompt, /a local agent's note, not Taylan's word/);
+    assert.match(run.prompt, /<<<LOCAL_AGENT_NOTE\nThe local build of acme\/app now fails at the same test\.\nLOCAL_AGENT_NOTE>>>/);
+    assert.doesNotMatch(run.prompt, /## Instructions from Taylan/);
+    assert.ok(!/push it to main/.test(run.prompt.split(/## Why you're running now/)[1] ?? ""), "the quiet note isn't an instruction");
+    state.db.close();
+  });
+
   it("does nothing on its own once Settings turn automation off, and carries on when it's back on", async () => {
     const state = new State(join(dir, "state"));
     assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true }, "the runner sends its config");

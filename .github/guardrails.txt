@@ -24,6 +24,7 @@ services/google-workspace-mcp/src/calendar-assistant.ts   # the Assistant's cale
 services/google-workspace-mcp/src/calendar-main.ts
 services/google-workspace-mcp/src/calendar-writer.ts
 services/board/src/calendargate.ts                         # the check on them: only the user's comment
+services/board/src/cli.ts                                  # what a CLI token (a local agent) may write (D-91)
 
 # Memory and the supervisor: only the user's word, limits in code
 services/board/src/memoryapi.ts

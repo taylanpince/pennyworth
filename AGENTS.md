@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-90) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-91) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -61,6 +61,8 @@ host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is 
                              the runner's per-job usage (/internal/runner/usage) for the Stats view, which also copies Paperclip's
                              agent runs (every 5 minutes) and a fact row per task (hourly) into board.sqlite (D-62)
                              and the runner's checks of the laptop's sign-ins (/internal/runner/connections) for Settings (D-65)
+                             CLI tokens (`penny`, bearer, on :3121 through tailscale serve): approved on the board, writes marked as a local agent's (D-91)
+services/cli                 penny: the board's API from any machine, for the user's local agents (D-91); plain Node, no dependencies
 services/paperclip-tasks-mcp  stdio MCP bridge (mounted into paperclip) for task updates by agents
 ```
 
@@ -99,6 +101,7 @@ npm test --prefix services/buildkite-mcp
 npm test --prefix services/jira-mcp
 npm test --prefix services/runner                  # node --test; test/flow.test.mjs runs the real runner against a fake Paperclip and fake engines
 npm test --prefix services/board                   # vitest (server); npm run typecheck --prefix services/board covers the web app
+npm test --prefix services/cli                     # node --test; penny against a fake board
 npm run eval:intake --prefix services/runner       # the D-24 go-ahead on sub-tasks, real comments, 3 runs each
 npm run eval:authorize --prefix services/runner    # the user's words and an Engineer's push/pr/merge/primer through the real check
 npm run eval:busy --prefix services/runner         # comments that arrive during a run: stop, answer or later
@@ -310,6 +313,13 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **Sign-in:** dynamic registration accepts `http://127.0.0.1:3120/clickhouse/callback`; `offline_access` isn't listed, but the token endpoint issues refresh tokens anyway. Don't ask for `clickstack:access`.
 - **The Assistant reads it too (2026-11-10),** through the same server on the backplane (`PENNYWORTH_CLICKHOUSE_MCP_TOKEN` in Paperclip). No other Paperclip agent gets it, and `verify-security.sh` checks that: the scouts run unattended over untrusted messages.
 - **Queries outlast Codex's 60-second MCP tool timeout:** the proxy caps them at 120 seconds and the runner gives Codex `tool_timeout_sec=180` for this server (`toolTimeout` in `PRIVATE_READS`).
+
+### The CLI (D-91)
+
+- **A CLI's words are never the user's.** The board appends `<!-- pennyworth-cli:<session> -->` to every comment and description a CLI token writes (after `cliText`, which strips hidden text to a fixed point and then every `<!--`/`-->`: one pass of `displayText` lets `<!<!-- -->-- pennyworth-runner -->` reassemble into a marker), and every check for the user's words refuses it: `notUsersWords` on the board (calendar, memory, pass-on, handover), `fromCli` in the runner (`isUserInstruction`, `ownRequest`, `wordsAround`, the thread's labels), the tasks bridge (`local_agent`) and ops-mcp's review replies. A new check for "the user's own comment" must use one of these, not `authorType === "user"` and `RUNNER_MARKER` alone. The user editing a description on the board drops the mark: it's theirs then.
+- **What a token may write is `services/board/src/cli.ts`**, an allowlist (tasks, comments, moves, schedules, subtasks, files; never merges, which rewrite descriptions, labels such as `hands-off`, or an agent's part's title); `caller()` in `app.ts` takes a bearer only as a CLI token and a cookie only as a paired device's. Never let a token assign the crew, edit an agent's part or a recurring task, change settings, or approve another sign-in: each would turn a local agent's text into work or instructions.
+- **Quiet unless woken.** A CLI comment starts nothing: the runner and Alfred's reply dispatch skip it, and the board refuses one on a woken agent's part (Paperclip would wake that agent). `wake` posts on a runner role's open part with `<!-- pennyworth-cli-wake -->` too; the runner starts an `event: "local"` turn with the note fenced (`handleCliWakes`), waiting while the task is hands-off or waits on the user, like a watch. The runner's own comments never wake, whatever a reply quotes.
+- **Signing in is a device flow:** `/api/cli/login` (open on the listeners, at most 10 waiting), approved at `#/cli/<code>` by the laptop's board or a paired device, collected once with the poll secret. A paired device lists and removes CLI tokens only; devices stay the laptop's (D-23).
 
 ### Settings (D-65, D-66)
 

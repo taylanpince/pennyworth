@@ -65,7 +65,8 @@ export class HttpPaperclipApi implements PaperclipApi {
       .map((c) => ({
         id: String(c.id),
         body: String(c.body ?? ""),
-        author: c.authorType === "user" || c.authorType === "agent" ? c.authorType : "system",
+        // A CLI's comment (D-91) is a local agent's: it never picks or ignores for the user.
+        author: c.authorType === "user" && /<!-- pennyworth-cli:[0-9a-f]{16} -->/.test(String(c.body ?? "")) ? "system" : c.authorType === "user" || c.authorType === "agent" ? c.authorType : "system",
         created_at: String(c.createdAt ?? ""),
       }));
   }

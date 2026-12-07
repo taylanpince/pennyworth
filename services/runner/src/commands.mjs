@@ -5,6 +5,16 @@ export const RUNNER_MARKER = "<!-- pennyworth-runner -->";
 /** A part the supervisor assigned (D-76): her instructions, never the user's words. */
 export const SUPERVISOR_MARKER = "<!-- pennyworth-supervisor -->";
 
+/**
+ * What a CLI token wrote through the board (D-91): a local agent's words, never the user's. The board adds it
+ * on the server; `CLI_WAKE` beside it asks the runner role whose part it is for a turn.
+ */
+const CLI_MARK = /<!-- pennyworth-cli:[0-9a-f]{16} -->/;
+export const CLI_WAKE = "<!-- pennyworth-cli-wake -->";
+export const fromCli = (text) => CLI_MARK.test(String(text ?? ""));
+/** A comment a CLI posted with `--wake` for this part's agent; never the runner's own (an agent's reply could quote the marks). */
+export const cliWake = (c) => c?.authorType === "user" && fromCli(c?.body) && String(c?.body ?? "").includes(CLI_WAKE) && !String(c?.body ?? "").includes(RUNNER_MARKER);
+
 /** The board's marks (D-54): a message on the user's task for other agents only, and where a delivered one came from. */
 export const FOR_OTHERS = "<!-- pennyworth-for-others -->";
 
@@ -264,7 +274,7 @@ export function resolveShells(directives, detected, instructions, cfg) {
 export function ownRequest(issue) {
   const text = String(issue?.description ?? "");
   // The runner's own parts (a cross-model review) are written by the runner, not the user.
-  if (!issue?.createdByUserId || issue.createdByAgentId || /<!--\s*source:/.test(text) || text.includes(RUNNER_MARKER) || text.includes(SUPERVISOR_MARKER)) return "";
+  if (!issue?.createdByUserId || issue.createdByAgentId || /<!--\s*source:/.test(text) || text.includes(RUNNER_MARKER) || text.includes(SUPERVISOR_MARKER) || fromCli(text)) return "";
   return stripHidden(text).trim();
 }
 

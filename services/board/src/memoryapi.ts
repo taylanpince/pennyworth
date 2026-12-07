@@ -5,7 +5,7 @@
 // for the user as a proposal. Agents choose the comment, never whether the user said it.
 import type { Logger } from "pino";
 import { z } from "zod";
-import { BadRequest, RUNNER_MARKER, displayText, personaOf } from "./board.js";
+import { BadRequest, RUNNER_MARKER, displayText, notUsersWords, personaOf } from "./board.js";
 import { GLOBAL, KINDS, MemoryRefused, SCOPE, STATUSES, type Memory, type MemoryStore } from "./memory.js";
 import type { Agent, Comment, Issue, Paperclip } from "./paperclip.js";
 import { SUPERVISOR_MARKER } from "./supervisor.js";
@@ -80,7 +80,7 @@ export async function rememberGate(pc: Paperclip, issue: Issue, commentId: strin
   // The instructions the user gave an agent when adding it (D-45) are their words too: the part's id stands for them.
   const comment = commentId === issue.id || commentId === issue.identifier ? ownInstructions(issue, me) : await findComment(pc, issue, commentId, me);
   if (!comment) return { ok: false, reason: "the comment it names isn't on this task or its parts" };
-  if (comment.authorType !== "user" || comment.authorUserId !== me || comment.authorAgentId || comment.body.includes(RUNNER_MARKER)) return { ok: false, reason: "the comment it names isn't the user's own" };
+  if (comment.authorType !== "user" || comment.authorUserId !== me || comment.authorAgentId || notUsersWords(comment.body)) return { ok: false, reason: "the comment it names isn't the user's own" };
   if (now - Date.parse(comment.createdAt) > REMEMBER_WINDOW_MS) return { ok: false, reason: "the user's comment is more than 7 days old" };
   if (!REMEMBER_INTENT.test(displayText(comment.body))) return { ok: false, reason: "the user's comment doesn't ask to remember anything" };
   return { ok: true, comment };
@@ -92,7 +92,7 @@ export async function rememberGate(pc: Paperclip, issue: Issue, commentId: strin
  */
 export function ownInstructions(issue: Issue, me: string): Comment | undefined {
   const text = issue.description ?? "";
-  if (!issue.parentId || issue.createdByUserId !== me || issue.createdByAgentId || /<!--\s*source:/.test(text) || text.includes(SUPERVISOR_MARKER) || text.includes(RUNNER_MARKER)) return undefined;
+  if (!issue.parentId || issue.createdByUserId !== me || issue.createdByAgentId || /<!--\s*source:/.test(text) || text.includes(SUPERVISOR_MARKER) || notUsersWords(text)) return undefined;
   return { id: issue.id, body: text, authorType: "user", authorUserId: me, authorAgentId: null, createdAt: issue.createdAt } as Comment;
 }
 

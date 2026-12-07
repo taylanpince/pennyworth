@@ -104,12 +104,16 @@ export class Store {
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, device TEXT NOT NULL, created_at TEXT NOT NULL, last_seen TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pairings (code_hash TEXT PRIMARY KEY, expires_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS cli_logins (code_hash TEXT PRIMARY KEY, poll_hash TEXT NOT NULL UNIQUE, device TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS scheduled_moves (issue_id TEXT PRIMARY KEY, date TEXT NOT NULL, bucket TEXT NOT NULL, position TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recurring (issue_id TEXT PRIMARY KEY, rule TEXT NOT NULL, repos TEXT NOT NULL, next_run TEXT, manual_at TEXT, paused INTEGER NOT NULL DEFAULT 0, last_until TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS recurring_runs (issue_id TEXT NOT NULL, occurrence TEXT NOT NULL, output_id TEXT NOT NULL, output_identifier TEXT NOT NULL, since TEXT NOT NULL, until TEXT NOT NULL, previous TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, claimed_at TEXT NOT NULL, PRIMARY KEY (issue_id, occurrence));
     `);
     const columns = (this.db.prepare("PRAGMA table_info(placements)").all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes("carried")) this.db.exec("ALTER TABLE placements ADD COLUMN carried INTEGER NOT NULL DEFAULT 0");
+    // CLI tokens (D-91) are sessions of their own kind: what they write is a local agent's, never the user's word.
+    const sessionColumns = (this.db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
+    if (!sessionColumns.includes("kind")) this.db.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'device'");
     if (!this.meta("installed_at")) this.setMeta("installed_at", new Date().toISOString());
     this.memory = new MemoryStore(this.db);
     this.stats = new StatsStore(this.db);
@@ -406,21 +410,78 @@ export class Store {
 
   /** Whether a session token is valid (and note when it was last used, at most once a minute). */
   checkSession(token: string | undefined): boolean {
-    if (!token) return false;
-    const hash = sha256(token);
-    const row = this.db.prepare("SELECT last_seen FROM sessions WHERE token_hash = ?").get(hash) as { last_seen: string } | undefined;
-    if (!row) return false;
-    if (Date.now() - Date.parse(row.last_seen) > 60_000) this.db.prepare("UPDATE sessions SET last_seen = ? WHERE token_hash = ?").run(new Date().toISOString(), hash);
-    return true;
+    return Boolean(this.session(token));
   }
 
-  devices(): { id: string; device: string; createdAt: string; lastSeen: string }[] {
-    return (this.db.prepare("SELECT id, device, created_at, last_seen FROM sessions ORDER BY created_at").all() as { id: string; device: string; created_at: string; last_seen: string }[]).map((r) => ({
+  /** The session a token opens: a paired device's (the user's own browser) or a CLI token's (D-91). */
+  session(token: string | undefined): Session | undefined {
+    if (!token) return undefined;
+    const hash = sha256(token);
+    const row = this.db.prepare("SELECT id, device, kind, last_seen FROM sessions WHERE token_hash = ?").get(hash) as { id: string; device: string; kind: string; last_seen: string } | undefined;
+    if (!row) return undefined;
+    if (Date.now() - Date.parse(row.last_seen) > 60_000) this.db.prepare("UPDATE sessions SET last_seen = ? WHERE token_hash = ?").run(new Date().toISOString(), hash);
+    return { id: row.id, device: row.device, kind: row.kind === "cli" ? "cli" : "device" };
+  }
+
+  devices(): { id: string; device: string; kind: SessionKind; createdAt: string; lastSeen: string }[] {
+    return (this.db.prepare("SELECT id, device, kind, created_at, last_seen FROM sessions ORDER BY created_at").all() as { id: string; device: string; kind: string; created_at: string; last_seen: string }[]).map((r) => ({
       id: r.id,
       device: r.device,
+      kind: r.kind === "cli" ? "cli" : "device",
       createdAt: r.created_at,
       lastSeen: r.last_seen,
     }));
+  }
+
+  /** A device's kind, for revoking from a paired device (CLI tokens only there). */
+  deviceKind(id: string): SessionKind | undefined {
+    const row = this.db.prepare("SELECT kind FROM sessions WHERE id = ?").get(id) as { kind: string } | undefined;
+    return row ? (row.kind === "cli" ? "cli" : "device") : undefined;
+  }
+
+  // ---------------------------------------------------------------- CLI sign-in (D-91)
+
+  /**
+   * A CLI asks to sign in: a code the user checks and approves on the board, and a poll secret only the
+   * CLI holds, which collects the token once approved. Only hashes are stored; at most 10 waiting.
+   */
+  startCliLogin(device: string, ttlMs = 10 * 60_000): { code: string; poll: string; expiresAt: string } | undefined {
+    const now = new Date().toISOString();
+    this.db.prepare("DELETE FROM cli_logins WHERE expires_at < ?").run(now);
+    const waiting = (this.db.prepare("SELECT COUNT(*) AS n FROM cli_logins WHERE state = 'pending'").get() as { n: number }).n;
+    if (waiting >= 10) return undefined;
+    const code = Array.from({ length: 8 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
+    const poll = randomBytes(32).toString("base64url");
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    this.db.prepare("INSERT INTO cli_logins (code_hash, poll_hash, device, created_at, expires_at, state) VALUES (?, ?, ?, ?, ?, 'pending')").run(sha256(code), sha256(poll), cliDeviceName(device), now, expiresAt);
+    return { code, poll, expiresAt };
+  }
+
+  /** A waiting sign-in, by the code the CLI shows. */
+  cliLogin(code: string): { device: string; createdAt: string; expiresAt: string; state: string } | undefined {
+    const row = this.db.prepare("SELECT device, created_at, expires_at, state FROM cli_logins WHERE code_hash = ?").get(sha256(normalizeCode(code))) as { device: string; created_at: string; expires_at: string; state: string } | undefined;
+    if (!row || row.expires_at < new Date().toISOString()) return undefined;
+    return { device: row.device, createdAt: row.created_at, expiresAt: row.expires_at, state: row.state };
+  }
+
+  /** The user's answer to a waiting sign-in; false when there's none waiting under that code. */
+  answerCliLogin(code: string, approve: boolean): boolean {
+    const r = this.db.prepare("UPDATE cli_logins SET state = ? WHERE code_hash = ? AND state = 'pending' AND expires_at >= ?").run(approve ? "approved" : "denied", sha256(normalizeCode(code)), new Date().toISOString());
+    return Number(r.changes) > 0;
+  }
+
+  /** The CLI's poll: once approved, the token is made and handed over exactly once. */
+  pollCliLogin(poll: string): { state: "pending" | "denied" | "expired" } | { state: "approved"; token: string; device: string } {
+    const row = this.db.prepare("SELECT code_hash, device, expires_at, state FROM cli_logins WHERE poll_hash = ?").get(sha256(poll)) as { code_hash: string; device: string; expires_at: string; state: string } | undefined;
+    if (!row || row.state === "issued" || (row.state === "pending" && row.expires_at < new Date().toISOString())) return { state: "expired" };
+    if (row.state === "pending") return { state: "pending" };
+    if (row.state === "denied") return { state: "denied" };
+    const taken = this.db.prepare("UPDATE cli_logins SET state = 'issued' WHERE code_hash = ? AND state = 'approved'").run(row.code_hash);
+    if (!Number(taken.changes)) return { state: "expired" };
+    const token = randomBytes(32).toString("base64url");
+    const now = new Date().toISOString();
+    this.db.prepare("INSERT INTO sessions (id, token_hash, device, created_at, last_seen, kind) VALUES (?, ?, ?, ?, ?, 'cli')").run(randomBytes(8).toString("hex"), sha256(token), row.device, now, now);
+    return { state: "approved", token, device: row.device };
   }
 
   revokeDevice(id: string): boolean {
@@ -455,6 +516,18 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 // Letters and digits without the look-alikes 0/O and 1/I/L (31 characters, ~39.6 bits for 8).
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export type SessionKind = "device" | "cli";
+export interface Session {
+  id: string;
+  device: string;
+  kind: SessionKind;
+}
+
+/** A CLI's name for itself, shown on the board next to what it writes: plain text, short. */
+export function cliDeviceName(device: string): string {
+  return String(device ?? "").replace(/[^\w .@:()\/-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "CLI";
+}
 
 /** "k7qm-3xwp" → "K7QM3XWP": case, spaces and dashes don't matter when typing a code. */
 export const normalizeCode = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");

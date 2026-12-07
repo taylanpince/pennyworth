@@ -164,3 +164,12 @@ describe("merging a task into another", () => {
     expect(dup.status).toBe("todo");
   });
 });
+
+describe("merging a local agent's text (D-91)", () => {
+  it("keeps the CLI's mark, from either side, so the merged text never becomes the user's request", () => {
+    const mark = "<!-- pennyworth-cli:0123456789abcdef -->";
+    const d = mergedDescription({ description: "Mine." }, { identifier: "PEN-9", title: "From the factory", description: `Do X.\n\n${mark}` });
+    expect(d).toContain(mark);
+    expect(mergedDescription({ description: `Theirs.\n\n${mark}` }, { identifier: "PEN-9", title: "t", description: "" })).toContain(mark);
+  });
+});

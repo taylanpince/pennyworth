@@ -134,7 +134,7 @@ export function PhonePanel({ onClose }: { onClose: () => void }) {
         {devices.length === 0 && <p className="muted small">None yet.</p>}
         {devices.map((d) => (
           <div key={d.id} className="device">
-            <span>{d.device}</span>
+            <span>{d.device}{d.kind === "cli" ? " (command line)" : ""}</span>
             <span className="muted small">{ago(d.lastSeen) === "now" ? "active now" : `used ${ago(d.lastSeen)} ago`}</span>
             <span className="spacer" />
             <button className="btn" onClick={() => void api.revokeDevice(d.id).then(loadDevices)}>

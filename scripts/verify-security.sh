@@ -433,6 +433,22 @@ pass "no email/Slack/Telegram send tool is configured for any agent"
   && ! grep -rq 'calendar-mcp\|CALENDAR_WRITE_SCOPES' services/runner/src \
   && pass "calendar-mcp: every write is checked against the user's comment by the board, only on events it made; jobs and the read-only connector never get it" \
   || fail "calendar-mcp: the check on calendar writes changed"
+# The CLI (D-91): what a CLI token writes is a local agent's, marked by the board on the server, and every check for the
+# user's words refuses it. A token writes only the board's own state and the user's tasks; it never assigns the crew.
+grep -qF 'return c.authorType === "user" && !String(c.body ?? "").includes(RUNNER_MARKER) && !fromCli(c.body);' services/runner/src/paperclip.mjs \
+  && grep -qF '|| text.includes(SUPERVISOR_MARKER) || fromCli(text)) return "";' services/runner/src/commands.mjs \
+  && grep -qF '&& !fromCli(c.body) && stripHidden(c.body).trim() && !isCommand(c.body, c);' services/runner/src/thread.mjs \
+  && grep -qF '|| notUsersWords(c.body);' services/board/src/calendargate.ts \
+  && grep -qF '|| comment.authorAgentId || notUsersWords(comment.body)) return' services/board/src/memoryapi.ts \
+  && grep -qF 'if (who.kind === "cli" && !cliMayWrite(String(req.method), path)) throw' services/board/src/app.ts \
+  && grep -qF 'return method === "GET" || CLI_WRITES.some(([m, re]) => m === method && re.test(path));' services/board/src/cli.ts \
+  && grep -qF 'if (!session || session.kind !== "cli") throw new HttpError(401,' services/board/src/app.ts \
+  && grep -qF 'who = session?.kind === "device" ? { kind: "device", session } : { kind: "none" };' services/board/src/app.ts \
+  && grep -qF 'if (cli) return cliComment(ctx, issue, cli,' services/board/src/app.ts \
+  && [ "$(grep -c 'cliMarker(cli.id)' services/board/src/app.ts)" -ge 5 ] \
+  && ! grep -qE '\["POST", .*(agents|handover|recurring|pass|automation)' <(sed -n '/^export const CLI_WRITES/,/^];/p' services/board/src/cli.ts) \
+  && pass "board: the CLI's writes are marked as a local agent's and never count as the user's word; it can't assign the crew or change settings (D-91)" \
+  || fail "board: what a CLI token may do, or how its words are kept from the user's, changed"
 
 echo
 [ "$fails" -eq 0 ] && echo "All security checks passed." || { echo "$fails security check(s) failed."; exit 1; }

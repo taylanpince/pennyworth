@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { FOR_OTHERS, RUNNER_MARKER, SUPERVISOR_MARKER, deliveredFrom, isAgentSubtask, isUserPart, ownRequest, findRepos, mentionedRepos, isClaudeModel, normalizeRepo, openrouterModels, crewNames, personaFor, roleEngine, parseCommand, pickedEngine, pickedReviewers, pickerFor, repoAllowed, roleReviewers, resolveEngine, resolveShells, stripHidden } from "./commands.mjs";
+import { FOR_OTHERS, RUNNER_MARKER, SUPERVISOR_MARKER, cliWake, fromCli, deliveredFrom, isAgentSubtask, isUserPart, ownRequest, findRepos, mentionedRepos, isClaudeModel, normalizeRepo, openrouterModels, crewNames, personaFor, roleEngine, parseCommand, pickedEngine, pickedReviewers, pickerFor, repoAllowed, roleReviewers, resolveEngine, resolveShells, stripHidden } from "./commands.mjs";
 import { loadConfig } from "./config.mjs";
 import { observes, runAgent } from "./engines.mjs";
 import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
@@ -21,7 +21,7 @@ import { codexModels, readApproval, resolveModelAlias, resolveOpenRouterModel, w
 import { Paperclip } from "./paperclip.mjs";
 import { branchGuidance, checkBranchName, chooseBranchName, exampleBranches } from "./branch.mjs";
 import { cleanMessages, leakIn, leaksInternal, stripAttribution, writePrDescription } from "./describe.mjs";
-import { TOOL_NEWS, TOOL_NEWS_LATEST, branchesFooter, slackSources, firstPrompt, followUpPrompt, latestReport, prSummary, prTitle, subtaskSummary, runOutcome, stripCommitLine } from "./prompt.mjs";
+import { TOOL_NEWS, TOOL_NEWS_LATEST, branchesFooter, slackSources, cliWakeInstructions, firstPrompt, followUpPrompt, latestReport, prSummary, prTitle, subtaskSummary, runOutcome, stripCommitLine } from "./prompt.mjs";
 import { PRIMER_FILES, primerCall, primerLink, publishDocument, readDocument } from "./primer.mjs";
 import { startRepoHelper } from "./repohelper.mjs";
 import { baseRef, branchChanges, carryOver, dirtyCheckouts, ensureRepo, findBranches, keepBranches, messagesSince, moveOffDefault, readManifest, signUnsigned, workspacePath, workspaceRepos } from "./workspace.mjs";
@@ -547,6 +547,29 @@ const refOf = (issue) => ({ id: issue.id, identifier: issue.identifier, assignee
 const tokenOf = (file) => readFileSync(file, "utf8").trim();
 const DAY = 24 * 3_600_000;
 
+/**
+ * A local agent's comment for this part's agent (`penny comment --wake`, D-91): a turn under the runner's
+ * heading with the comment fenced, never the user's word. Like a watch's turn, it waits while the task is
+ * hands-off or waits on the user's answer; a wake from before the runner first saw the task is dropped.
+ */
+async function handleCliWakes(issue, comments, engineerIds, recent) {
+  const waiting = comments.filter((c) => cliWake(c) && !state.handled(c.id));
+  if (!waiting.length) return;
+  // A day-old note is dropped rather than run whenever a hold lifts.
+  const stale = waiting.filter((c) => !recent(c) || !engineerIds.has(issue.assigneeAgentId) || Date.now() - Date.parse(c.createdAt) > DAY);
+  for (const c of stale) state.markHandled(c.id, issue.id);
+  const wakes = waiting.filter((c) => !stale.includes(c));
+  if (!wakes.length) return;
+  if (await handsOff(issue)) return;
+  if (waitingOnUser(comments, Paperclip.isUserInstruction)) return;
+  // A sub-task an agent proposed waits for the user's go-ahead (D-24): a local agent's note isn't one.
+  const full = await pc.issue(issue.id);
+  if (isAgentSubtask(full) && !state.get(`approved:${issue.id}`)) return void wakes.forEach((c) => state.markHandled(c.id, issue.id));
+  for (const c of wakes) state.markHandled(c.id, issue.id);
+  log("local agent wake", { issue: issue.identifier, comments: wakes.length });
+  await dispatch({ issue: refOf(issue), instructions: cliWakeInstructions(wakes.map((c) => stripHidden(c.body).trim())), event: "local" });
+}
+
 /** Whether an automatic turn may start on the task now; false keeps what came in for a later check. */
 async function mayStart(issue) {
   if (running.has(issue.id) || queue.some((j) => j.issue.id === issue.id)) return false;
@@ -845,7 +868,7 @@ async function startRound(full, { review, heads, engineers, reviewer, author, re
  */
 async function afterCrossReview(part, ended) {
   const authorId = state.get(`xreview-part:${part.id}`);
-  if (!authorId || !ended?.event) return; // the user's own turns on Linus's part aren't rounds
+  if (!authorId || !ended?.event || ended.event === "local") return; // the user's own turns (and a local agent's, D-91) on Linus's part aren't rounds
   const index = Number(state.get(`xreview-slot:${part.id}`) ?? 0);
   // Read and written before anything awaits: two reviewers can finish at once.
   const review = reviewOf(authorId);
@@ -895,10 +918,12 @@ async function handleIssue(issue, engineerIds) {
   // Comments written before the runner first saw the task only count if they are recent
   // (so "comment, then add the label" works, but old discussions don't trigger jobs).
   const horizon = known ? 0 : Date.now() - (cfg.first_seen_lookback_minutes ?? 30) * 60_000;
-  const userComments = (await pc.comments(issue.id)).filter((c) => Paperclip.isUserInstruction(c));
+  const all = await pc.comments(issue.id);
+  const userComments = all.filter((c) => Paperclip.isUserInstruction(c));
   const comments = userComments.filter((c) => !state.handled(c.id));
   const fresh = comments.filter((c) => known || Date.parse(c.createdAt) >= horizon);
   for (const c of comments.filter((x) => !fresh.includes(x))) state.markHandled(c.id, issue.id);
+  await handleCliWakes(issue, all, engineerIds, (c) => known || Date.parse(c.createdAt) >= horizon);
   if (!fresh.length) {
     // Newly assigned to an Engineer without comments. A task the user wrote themselves is the
     // request (its description); otherwise ask, once.
@@ -1055,9 +1080,10 @@ async function dispatch(job) {
   const waiting = queue.find((j) => j.issue.id === issue.id);
   if (waiting) {
     // The user's words lead whenever they're in the turn; what a watch brings in joins as a runner note.
-    const note = (j) => (j.event ? `(Runner note: ${j.instructions})` : j.instructions);
+    const note = (j) => (j.event === "local" ? `(A note from a local agent, not ${cfg.selfName}'s word: ${j.instructions})` : j.event ? `(Runner note: ${j.instructions})` : j.instructions);
     waiting.instructions = waiting.event === job.event ? `${waiting.instructions}\n\n${job.instructions}` : `${note(waiting)}\n\n${note(job)}`;
-    waiting.event = Boolean(waiting.event && job.event);
+    // Two turns of one kind keep their heading (a supervisor's, a local agent's); mixed ones read as the runner's, or the user's when theirs is in it.
+    waiting.event = waiting.event === job.event ? waiting.event : Boolean(waiting.event && job.event);
     saveQueue();
     return;
   }
@@ -1645,7 +1671,7 @@ async function crewContext(full) {
     const persona = agents.find((a) => a.id === k.assigneeAgentId)?.metadata?.persona;
     if (k.id === full.id || typeof persona?.name !== "string" || (reviewing && state.get(`xreview-part:${k.id}`))) continue;
     const comments = await pc.comments(k.id);
-    const report = [...comments].reverse().find((c) => !Paperclip.isUserInstruction(c));
+    const report = [...comments].reverse().find((c) => !Paperclip.isUserInstruction(c) && !fromCli(c.body));
     if (from.has(k.identifier)) others.push({ name: persona.name, identifier: k.identifier, conversation: transcript(threadEntries(comments, { user: cfg.selfName, agents, replyBy: persona.name }), { budget: 20_000 }) });
     else if (report) others.push({ name: persona.name, identifier: k.identifier, report: stripHidden(report.body).trim().slice(0, 4000) });
   }
@@ -2338,7 +2364,8 @@ async function publishBranch(issue, full, r, command, rows, text) {
  * user wrote, which is where PR wording rules live (PEN-357's "Title: … Body: …").
  */
 async function prRequest(full) {
-  const own = [full.title, requestFrom(full) || stripHidden(full.description ?? "").trim()].filter(Boolean).join("\n\n");
+  // A local agent's description (D-91) is no request for the PR's wording.
+  const own = [full.title, requestFrom(full) || (fromCli(full.description) ? "" : stripHidden(full.description ?? "").trim())].filter(Boolean).join("\n\n");
   if (!isAgentSubtask(full)) return own;
   const parent = await pc.issue(full.parentId).catch(() => undefined);
   const parentText = parent ? ownRequest(parent) : "";

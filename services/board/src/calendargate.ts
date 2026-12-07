@@ -11,7 +11,7 @@
 import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { BadRequest, RUNNER_MARKER, displayText } from "./board.js";
+import { BadRequest, RUNNER_MARKER, displayText, notUsersWords } from "./board.js";
 import { ownInstructions } from "./memoryapi.js";
 import type { Comment, Issue, Paperclip } from "./paperclip.js";
 import { SUPERVISOR_MARKER } from "./supervisor.js";
@@ -78,7 +78,8 @@ const RefundSchema = z.object({ grant: z.string().uuid() }).strict();
 
 export type GateResult = { ok: true; comment: Comment } | { ok: false; reason: string };
 
-const marked = (c: Comment) => (c.body ?? "").includes(RUNNER_MARKER) || (c.body ?? "").includes(SUPERVISOR_MARKER);
+// The runner's, the supervisor's and a CLI's (D-91) comments are never the user's word.
+const marked = (c: Comment) => (c.body ?? "").includes(RUNNER_MARKER) || (c.body ?? "").includes(SUPERVISOR_MARKER) || notUsersWords(c.body);
 const isUsers = (c: Comment, me: string) => c.authorType === "user" && c.authorUserId === me && !c.authorAgentId && !marked(c);
 
 /** The comment and the thread it's in: on the task, or on the user's task it belongs to and that task's other parts (D-45). */

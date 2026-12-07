@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { RUNNER_MARKER, isRole } from "./commands.mjs";
+import { RUNNER_MARKER, fromCli, isRole } from "./commands.mjs";
 
 /** Paperclip REST client acting as the user (board API key). */
 export class Paperclip {
@@ -138,9 +138,9 @@ export class Paperclip {
     return list.filter((c) => !c.deletedAt);
   }
 
-  /** Instructions are only ever taken from human-written comments that are not the runner's own. */
+  /** Instructions are only ever taken from human-written comments that are not the runner's own, nor a CLI's (D-91). */
   static isUserInstruction(c) {
-    return c.authorType === "user" && !String(c.body ?? "").includes(RUNNER_MARKER);
+    return c.authorType === "user" && !String(c.body ?? "").includes(RUNNER_MARKER) && !fromCli(c.body);
   }
 
   comment(issueId, body) {
