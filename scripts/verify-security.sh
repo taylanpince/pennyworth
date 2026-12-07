@@ -420,10 +420,14 @@ tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelp
 pass "no email/Slack/Telegram send tool is configured for any agent"
 # The calendar (D-90): every write asks the board first, which checks the user's comment in code; its token opens nothing
 # else on the internal API; only events Pennyworth made can change; the read-only connector never holds the write credential.
-[ "$(grep -c 'await this.allow({' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+# Writes are charged when allowed and given back only when Google answered without making the change.
+[ "$(grep -c 'return this.write({' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'sendUpdates=' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && grep -qF 'if (err instanceof NotWritten || err instanceof CalendarRefused) await this.refund(r.grant).catch(() => {});' services/google-workspace-mcp/src/calendar-assistant.ts \
   && grep -qF 'if (ev.extendedProperties?.private?.[MARKER] !== "1" || ev.organizer?.self === false)' services/google-workspace-mcp/src/calendar-assistant.ts \
-  && grep -qF 'if (res.ok && j.ok === true) return { ok: true };' services/google-workspace-mcp/src/calendar-main.ts \
-  && grep -qF 'if (calendarOnly && url.pathname !== "/internal/calendar/authorize") throw new HttpError(401, "unauthorized");' services/board/src/app.ts \
+  && grep -qF 'if (res.ok && j.ok === true && typeof j.grant === "string") return { ok: true, grant: j.grant };' services/google-workspace-mcp/src/calendar-main.ts \
+  && grep -qF 'if (calendarOnly && !/^\/internal\/calendar\/(authorize|refund)$/.test(url.pathname)) throw new HttpError(401, "unauthorized");' services/board/src/app.ts \
+  && grep -qF 'const ok = Boolean(g && Date.now() - g.at < REFUND_MS);' services/board/src/calendargate.ts \
   && grep -qF "if (!isUsers(comment, me)) return { ok: false, reason: \"the comment it names isn't the user's own\" };" services/board/src/calendargate.ts \
   && ! grep -q 'calendar' <(sed -n '/^  google-workspace-mcp:/,/^  [a-z-]*:$/p' compose.yaml | grep -v CALENDAR_ID) \
   && ! grep -rq 'calendar-mcp\|CALENDAR_WRITE_SCOPES' services/runner/src \

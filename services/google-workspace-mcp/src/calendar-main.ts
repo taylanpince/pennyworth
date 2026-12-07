@@ -10,7 +10,7 @@ import { z } from "zod";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { AssistantCalendar, CalendarRefused, CreateInput, DeleteInput, FreeBusyInput, UpdateInput, type Gate } from "./calendar-assistant.js";
+import { AssistantCalendar, CalendarRefused, CreateInput, DeleteInput, FreeBusyInput, UpdateInput, type Gate, type Refund } from "./calendar-assistant.js";
 import { CALENDAR_WRITE_SCOPES, type StoredCredentials } from "./google.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "calendar-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
@@ -46,9 +46,9 @@ const gate: Gate = async (req) => {
       body: JSON.stringify(req),
       signal: AbortSignal.timeout(20_000),
     });
-    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; reason?: string; error?: string };
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; grant?: string; reason?: string; error?: string };
     log.info({ issue: req.issue, action: req.action, attendees: req.attendees, ok: j.ok === true, reason: j.reason ?? j.error }, "calendar write checked");
-    if (res.ok && j.ok === true) return { ok: true };
+    if (res.ok && j.ok === true && typeof j.grant === "string") return { ok: true, grant: j.grant };
     return { ok: false, reason: j.reason ?? j.error ?? `the board answered ${res.status}` };
   } catch (err) {
     log.warn({ err: (err as Error).message }, "the board's calendar check failed");
@@ -56,7 +56,18 @@ const gate: Gate = async (req) => {
   }
 };
 
-const calendar = new AssistantCalendar(calendarId, () => account().creds, gate);
+/** Nothing went out: the grant goes back to the board's caps. A failure here only keeps the charge. */
+const refund: Refund = async (grant) => {
+  const res = await fetch(`${board}/internal/calendar/refund`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${gateToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ grant }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  log.info({ grant, ok: res.ok }, "calendar grant given back");
+};
+
+const calendar = new AssistantCalendar(calendarId, () => account().creds, gate, refund);
 
 const TOOLS = {
   calendar_create_event: {

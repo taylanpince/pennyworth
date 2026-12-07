@@ -58,9 +58,9 @@ describe("the calendar check (D-90)", () => {
       req.on("error", reject);
       req.end(JSON.stringify(body));
     });
-  let keys = 0;
   const ask = (issue: Issue, c: { id: string }, over: Record<string, unknown> = {}) =>
-    call("/internal/calendar/authorize", { issue: issue.identifier, comment: c.id, action: "create", key: `req-${++keys}`, summary: "Design review", attendees: 2, ...over }, GATE);
+    call("/internal/calendar/authorize", { issue: issue.identifier, comment: c.id, action: "create", summary: "Design review", attendees: 2, ...over }, GATE);
+  const allowed = { ok: true, grant: expect.stringMatching(/^[0-9a-f-]{36}$/) };
 
   it("opens only the calendar check with calendar-mcp's token", async () => {
     const task = make({ assigneeUserId: ME });
@@ -69,7 +69,9 @@ describe("the calendar check (D-90)", () => {
     expect((await call("/internal/calendar/authorize", {}, "x".repeat(64))).status).toBe(401);
     // The bridge's token still opens everything, this route too.
     const asked = comment(task.id, "Schedule a design review with Ana and Ben next week", { user: ME });
-    expect((await call("/internal/calendar/authorize", { issue: task.identifier, comment: asked.id, action: "create", key: "k", summary: "x", attendees: 0 }, TOKEN)).json).toEqual({ ok: true });
+    expect((await call("/internal/calendar/authorize", { issue: task.identifier, comment: asked.id, action: "create", summary: "x", attendees: 0 }, TOKEN)).json).toEqual(allowed);
+    // Its token opens the refund too, and nothing else.
+    expect((await call("/internal/calendar/refund", { grant: "00000000-0000-4000-8000-000000000000" }, GATE)).json).toEqual({ ok: false });
   });
 
   it("allows the user's own recent comment that asks for it, on the task or from a part", async () => {
@@ -77,8 +79,8 @@ describe("the calendar check (D-90)", () => {
     const part = make({ parentId: task.id, assigneeAgentId: ALFRED });
     issues.push(task, part);
     const asked = comment(task.id, "Can you book 30 minutes with Ana on Thursday?", { user: ME });
-    expect((await ask(task, asked)).json).toEqual({ ok: true });
-    expect((await ask(part, asked)).json).toEqual({ ok: true });
+    expect((await ask(task, asked)).json).toEqual(allowed);
+    expect((await ask(part, asked)).json).toEqual(allowed);
   });
 
   it("refuses an agent's words, a marked comment, an old one, and one that doesn't ask", async () => {
@@ -107,9 +109,9 @@ describe("the calendar check (D-90)", () => {
     issues.push(task);
     comment(task.id, "Thursday 15:00 works for Ana and Ben. Shall I send the invite for the design review?", { agent: ALFRED });
     const yes = comment(task.id, "Yes, go ahead", { user: ME });
-    expect((await ask(task, yes)).json).toEqual({ ok: true });
+    expect((await ask(task, yes)).json).toEqual(allowed);
     // The same yes doesn't allow another action than the one proposed.
-    expect((await ask(task, yes, { action: "delete", key: "evt" })).json).toMatchObject({ ok: false });
+    expect((await ask(task, yes, { action: "delete" })).json).toMatchObject({ ok: false });
     const no = (reason: RegExp) => ({ ok: false, reason: expect.stringMatching(reason) });
     // Not a question, not an agent's, a runner's, or not about the calendar: the yes allows nothing.
     for (const [before, by] of [
@@ -134,33 +136,40 @@ describe("the calendar check (D-90)", () => {
     const book = comment(task.id, "Schedule a design review with Ana next Tuesday", { user: ME });
     const cancel = comment(task.id, "Cancel the sync on Friday", { user: ME });
     const move = comment(task.id, "Move the review to 4pm", { user: ME });
-    expect((await ask(task, book)).json).toEqual({ ok: true });
-    expect((await ask(task, book, { action: "delete", key: "e1" })).json).toMatchObject({ ok: false });
-    expect((await ask(task, cancel, { action: "delete", key: "e1" })).json).toEqual({ ok: true });
+    expect((await ask(task, book)).json).toEqual(allowed);
+    expect((await ask(task, book, { action: "delete" })).json).toMatchObject({ ok: false });
+    expect((await ask(task, cancel, { action: "delete" })).json).toEqual(allowed);
     expect((await ask(task, cancel)).json).toMatchObject({ ok: false });
-    expect((await ask(task, move, { action: "update", key: "e2" })).json).toEqual({ ok: true });
-    expect((await ask(task, move, { action: "delete", key: "e2" })).json).toMatchObject({ ok: false });
+    expect((await ask(task, move, { action: "update" })).json).toEqual(allowed);
+    expect((await ask(task, move, { action: "delete" })).json).toMatchObject({ ok: false });
   });
 
-  it("caps guests per event and per comment, writes per comment and per day; a retry counts once", async () => {
+  it("charges every write against the caps, and gives back only what calendar-mcp returns", async () => {
     const task = make({ assigneeUserId: ME });
     issues.push(task);
+    const refund = (grant: string) => call("/internal/calendar/refund", { grant }, GATE);
     const asked = comment(task.id, "Set up the weekly sync for the team", { user: ME });
     expect((await ask(task, asked, { attendees: CALENDAR_CAPS.attendees + 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/guests on one event/) });
-    // A failed write tried again is the same write.
-    for (let i = 0; i < 5; i++) expect((await ask(task, asked, { key: "same", attendees: 0 })).json).toEqual({ ok: true });
-    for (let i = 1; i < CALENDAR_CAPS.perComment; i++) expect((await ask(task, asked, { attendees: 0 })).json).toEqual({ ok: true });
+    // A write Google refused comes back, once: trying again costs nothing.
+    const first = (await ask(task, asked, { attendees: 0 })).json.grant;
+    expect((await refund(first)).json).toEqual({ ok: true });
+    expect((await refund(first)).json).toEqual({ ok: false });
+    for (let i = 0; i < CALENDAR_CAPS.perComment; i++) expect((await ask(task, asked, { attendees: 0 })).json).toEqual(allowed);
     expect((await ask(task, asked, { attendees: 0 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/at most 10/) });
-    expect((await ask(task, asked, { key: "same", attendees: 0 })).json).toEqual({ ok: true });
+    // PEN-8152's probe: one "move" comment can't update the same event without limit, rotating guests.
+    const move = comment(task.id, "Move the review to 4pm", { user: ME });
+    let granted = 0;
+    for (let i = 0; i < 20; i++) if ((await ask(task, move, { action: "update", attendees: 25 })).json.ok) granted++;
+    expect(granted).toBe(2);
     const guests = comment(task.id, "Invite the whole team to three planning meetings next week", { user: ME });
-    expect((await ask(task, guests, { attendees: 25 })).json).toEqual({ ok: true });
-    expect((await ask(task, guests, { attendees: 25 })).json).toEqual({ ok: true });
+    expect((await ask(task, guests, { attendees: 25 })).json).toEqual(allowed);
+    expect((await ask(task, guests, { attendees: 25 })).json).toEqual(allowed);
     expect((await ask(task, guests, { attendees: 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/50 guests in all/) });
-    // 10 + 2 so far today; fill the day with fresh comments up to 40.
-    let used = 12;
+    // 10 + 2 + 2 so far today; fill the day with fresh comments up to 40.
+    let used = 14;
     while (used < CALENDAR_CAPS.perDay) {
       const c = comment(task.id, `Book ${used} minutes with Ana tomorrow`, { user: ME });
-      for (let i = 0; i < CALENDAR_CAPS.perComment && used < CALENDAR_CAPS.perDay; i++, used++) expect((await ask(task, c, { attendees: 0 })).json).toEqual({ ok: true });
+      for (let i = 0; i < CALENDAR_CAPS.perComment && used < CALENDAR_CAPS.perDay; i++, used++) expect((await ask(task, c, { attendees: 0 })).json).toEqual(allowed);
     }
     const late = comment(task.id, "Book 15 minutes with Ben tomorrow", { user: ME });
     expect((await ask(task, late, { attendees: 0 })).status).toBe(429);
@@ -177,6 +186,8 @@ describe("the calendar check (D-90)", () => {
     yes("reschedule it to Friday", "update");
     yes("move the review to 4pm", "update");
     yes("cancel the sync", "delete");
+    yes("push it to Friday", "update");
+    yes("cancel Friday's demo", "delete");
     // The reviewers' false positives (PEN-8152): ordinary words, past tenses, read questions.
     for (const t of [
       "FYI this is blocked by the vendor, moving the ticket to next sprint",
@@ -191,6 +202,15 @@ describe("the calendar check (D-90)", () => {
       "When is the sync with Ana?",
       "looks good to me",
       "rewrite the second paragraph",
+      // The second round's (PEN-8152, at e5e530f).
+      "schedule the deploy for Friday",
+      "update the events table migration",
+      "remove the event listener and refactor",
+      "Could you update me on the sync?",
+      "add 30 min to the CI timeout",
+      "make lunch plans with the team",
+      "put it off until Friday",
+      "push the release to Friday",
     ])
       for (const a of ["create", "update", "delete"] as const) no(t, a);
     no("cancel the sync", "create");

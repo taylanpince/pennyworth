@@ -618,7 +618,7 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     ...mem.internal,
-    ...(opts.calendar ? [calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) })] : []),
+    ...(opts.calendar ? calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) }) : []),
     ...statsApi.internal,
   ];
 
@@ -1300,7 +1300,7 @@ export function createApp(opts: AppOptions): Server {
       try {
         // calendar-mcp's token opens its check and nothing else (D-90).
         const calendarOnly = Boolean(opts.calendar) && bearerMatches(req.headers.authorization, opts.calendar!.token);
-        if (calendarOnly && url.pathname !== "/internal/calendar/authorize") throw new HttpError(401, "unauthorized");
+        if (calendarOnly && !/^\/internal\/calendar\/(authorize|refund)$/.test(url.pathname)) throw new HttpError(401, "unauthorized");
         if (!calendarOnly && (!opts.internalToken || !bearerMatches(req.headers.authorization, opts.internalToken))) throw new HttpError(401, "unauthorized");
         if (!String(req.headers.host ?? "") || !opts.allowedHosts.includes(String(req.headers.host).toLowerCase())) throw new HttpError(403, "unknown host");
         await handleInternal(req, res, url);

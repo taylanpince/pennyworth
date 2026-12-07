@@ -64,15 +64,18 @@ export interface GateRequest {
   issue: string;
   comment: string;
   action: "create" | "update" | "delete";
-  /** Which write this is (the create's request_id, the event changed), so a retry counts once against the caps. */
-  key: string;
   summary: string;
   attendees: number;
 }
-export type Gate = (req: GateRequest) => Promise<{ ok: true } | { ok: false; reason: string }>;
+/** The board's check: a grant, charged against the caps, or why not. */
+export type Gate = (req: GateRequest) => Promise<{ ok: true; grant: string } | { ok: false; reason: string }>;
+/** Gives a grant back to the board when nothing went out. */
+export type Refund = (grant: string) => Promise<void>;
 
 /** A refusal the agent should pass on to the user, not retry. */
 export class CalendarRefused extends Error {}
+/** Google answered and didn't make the change. */
+class NotWritten extends Error {}
 
 interface GoogleEvent {
   id: string;
@@ -90,6 +93,7 @@ export class AssistantCalendar {
     private readonly calendarId: string,
     private readonly creds: () => StoredCredentials,
     private readonly gate: Gate,
+    private readonly refund: Refund,
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     if (!calendarId) throw new Error("A calendar ID is required");
@@ -117,9 +121,24 @@ export class AssistantCalendar {
     return this.fetchImpl(url, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, signal: AbortSignal.timeout(30_000) });
   }
 
-  private async allow(req: GateRequest): Promise<void> {
+  /**
+   * Asks the board, then writes. The grant goes back only when nothing went out: Google answered with an
+   * error, the sign-in failed before sending, or the event already existed. A timeout or a dropped
+   * connection keeps it, since the write may have reached Google.
+   */
+  private async write<T>(req: GateRequest, fn: () => Promise<{ value: T; wrote: boolean }>): Promise<T> {
     const r = await this.gate(req);
     if (!r.ok) throw new CalendarRefused(`not done: ${r.reason}. Nothing changed on the calendar; ask the user, and use the comment where they say so.`);
+    let out: { value: T; wrote: boolean };
+    try {
+      out = await fn();
+    } catch (err) {
+      if (err instanceof NotWritten || err instanceof CalendarRefused) await this.refund(r.grant).catch(() => {});
+      if (err instanceof NotWritten) throw new Error(err.message);
+      throw err;
+    }
+    if (!out.wrote) await this.refund(r.grant).catch(() => {});
+    return out.value;
   }
 
   /** An event Pennyworth made on this calendar, or a refusal. */
@@ -137,7 +156,6 @@ export class AssistantCalendar {
   async create(raw: unknown) {
     const a = CreateInput.parse(raw);
     const { task, comment, request_id, meet, ...event } = a;
-    await this.allow({ issue: task, comment, action: "create", key: request_id, summary: a.summary, attendees: a.attendees?.length ?? 0 });
     // The same request makes the same event: a retry finds it instead of making a second one.
     const id = createHash("sha256").update(`pennyworth:${request_id}`).digest("hex");
     const fingerprint = createHash("sha256").update(JSON.stringify({ ...event, meet: Boolean(meet) })).digest("hex");
@@ -148,15 +166,17 @@ export class AssistantCalendar {
       ...(meet ? { conferenceData: { createRequest: { requestId: id.slice(0, 40), conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}),
     };
     const guests = Boolean(a.attendees?.length);
-    const res = await this.call(`${this.events}?sendUpdates=${guests ? "all" : "none"}&conferenceDataVersion=1`, { method: "POST", body: JSON.stringify(body) });
-    if (res.status === 409) {
-      const existing = await this.call(`${this.events}/${id}`);
-      const ev = (await existing.json()) as GoogleEvent;
-      if (!existing.ok || ev.extendedProperties?.private?.pennyworthRequest !== fingerprint) throw new CalendarRefused("that request_id was already used for a different event: use a new one");
-      return { ...result(ev), created: false };
-    }
-    if (!res.ok) throw new Error(`Calendar creation failed (${res.status}): ${await googleError(res)}`);
-    return { ...result((await res.json()) as GoogleEvent), created: true, invited: guests };
+    return this.write({ issue: task, comment, action: "create", summary: a.summary, attendees: a.attendees?.length ?? 0 }, async () => {
+      const res = await this.call(`${this.events}?sendUpdates=${guests ? "all" : "none"}&conferenceDataVersion=1`, { method: "POST", body: JSON.stringify(body) });
+      if (res.status === 409) {
+        const existing = await this.call(`${this.events}/${id}`);
+        const ev = (await existing.json()) as GoogleEvent;
+        if (!existing.ok || ev.extendedProperties?.private?.pennyworthRequest !== fingerprint) throw new CalendarRefused("that request_id was already used for a different event: use a new one");
+        return { value: { ...result(ev), created: false }, wrote: false };
+      }
+      if (!res.ok) throw new NotWritten(`Calendar creation failed (${res.status}): ${await googleError(res)}`);
+      return { value: { ...result((await res.json()) as GoogleEvent), created: true, invited: guests }, wrote: true };
+    });
   }
 
   async update(raw: unknown) {
@@ -166,21 +186,24 @@ export class AssistantCalendar {
     const attendees = (a.attendees ?? ev.attendees ?? []).length;
     // Guests taken off the event are told too: Google only updates (or cancels) a guest's copy when notified.
     const notify = attendees > 0 || (ev.attendees?.length ?? 0) > 0;
-    await this.allow({ issue: task, comment, action: "update", key: event_id, summary: a.summary ?? ev.summary ?? "", attendees });
     const body = { ...changes, ...(meet && !ev.hangoutLink ? { conferenceData: { createRequest: { requestId: createHash("sha256").update(`${event_id}:meet`).digest("hex").slice(0, 40), conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}) };
-    const res = await this.call(`${this.events}/${encodeURIComponent(event_id)}?sendUpdates=${notify ? "all" : "none"}&conferenceDataVersion=1`, { method: "PATCH", body: JSON.stringify(body) });
-    if (!res.ok) throw new Error(`Calendar update failed (${res.status}): ${await googleError(res)}`);
-    return { ...result((await res.json()) as GoogleEvent), updated: true, notified: notify };
+    return this.write({ issue: task, comment, action: "update", summary: a.summary ?? ev.summary ?? "", attendees }, async () => {
+      const res = await this.call(`${this.events}/${encodeURIComponent(event_id)}?sendUpdates=${notify ? "all" : "none"}&conferenceDataVersion=1`, { method: "PATCH", body: JSON.stringify(body) });
+      if (!res.ok) throw new NotWritten(`Calendar update failed (${res.status}): ${await googleError(res)}`);
+      return { value: { ...result((await res.json()) as GoogleEvent), updated: true, notified: notify }, wrote: true };
+    });
   }
 
   async delete(raw: unknown) {
     const a = DeleteInput.parse(raw);
     const ev = await this.own(a.event_id);
     const attendees = ev.attendees?.length ?? 0;
-    await this.allow({ issue: a.task, comment: a.comment, action: "delete", key: a.event_id, summary: ev.summary ?? "", attendees });
-    const res = await this.call(`${this.events}/${encodeURIComponent(a.event_id)}?sendUpdates=${attendees ? "all" : "none"}`, { method: "DELETE" });
-    if (!res.ok && res.status !== 410) throw new Error(`Calendar delete failed (${res.status}): ${await googleError(res)}`);
-    return { id: ev.id, deleted: true, notified: attendees > 0 };
+    return this.write({ issue: a.task, comment: a.comment, action: "delete", summary: ev.summary ?? "", attendees }, async () => {
+      const res = await this.call(`${this.events}/${encodeURIComponent(a.event_id)}?sendUpdates=${attendees ? "all" : "none"}`, { method: "DELETE" });
+      if (res.status === 410) return { value: { id: ev.id, deleted: true, notified: false }, wrote: false };
+      if (!res.ok) throw new NotWritten(`Calendar delete failed (${res.status}): ${await googleError(res)}`);
+      return { value: { id: ev.id, deleted: true, notified: attendees > 0 }, wrote: true };
+    });
   }
 
   /** Busy times for people the user would invite (and the user), a read: no check needed. */
