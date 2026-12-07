@@ -22,6 +22,7 @@ import { TelegramAuthFailed, type TelegramAuth } from "./telegram.js";
 import { addDays, nextWorkday, type Weekday } from "./recurrence.js";
 import { readBackup } from "./backup.js";
 import { connectionsView, HostReportSchema, type HostReport } from "./connections.js";
+import { calendarRoutes, calendarStatus } from "./calendargate.js";
 import { RunnerPollSchema, SIGNIN_PROVIDERS, SignIns, type SignInProvider } from "./signins.js";
 import { BUCKETS, isBucket, localDate, type Bucket, type Store } from "./store.js";
 import { AUTOMATION_OFF, AutomationSchema, saveAutomation, storedAutomation, type Automation } from "./autosettings.js";
@@ -68,6 +69,8 @@ export interface AppOptions {
   jira?: JiraAuth;
   /** Primer sign-in state and sign-in (D-66). */
   primer?: PrimerAuth;
+  /** calendar-mcp (D-90): the token it asks the calendar check with, and where Settings reads its sign-in. */
+  calendar?: { url: string; token: string };
   /** The off-machine backup's status file (D-58); no banner without it. */
   backupStatus?: string;
 }
@@ -615,6 +618,7 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     ...mem.internal,
+    ...(opts.calendar ? [calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) })] : []),
     ...statsApi.internal,
   ];
 
@@ -716,7 +720,7 @@ export function createApp(opts: AppOptions): Server {
   const connectionFlows = new Map<string, { state: string; expires: number }>();
   async function connectionsNow(maxAgeMs: number) {
     const ask = <T,>(p: Promise<T> | undefined) => (p ? p.then((v) => v ?? null, () => null) : Promise.resolve(undefined));
-    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite] = await Promise.all([
+    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, calendar] = await Promise.all([
       ask(opts.google?.status(maxAgeMs)),
       ask(opts.telegram?.status(maxAgeMs)),
       ask(opts.slackAuth?.call("GET", "status") as Promise<{ configured?: boolean; connected?: boolean }> | undefined),
@@ -728,13 +732,14 @@ export function createApp(opts: AppOptions): Server {
       ask(opts.jira?.status(maxAgeMs)),
       ask(opts.primer?.status(maxAgeMs)),
       ask(opts.buildkite?.status(maxAgeMs)),
+      ask(opts.calendar ? calendarStatus(opts.calendar.url, opts.calendar.token) : undefined),
     ]);
     const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite }).filter(([, v]) => v !== undefined));
     // After a board restart there's no report from the laptop yet: ask for one (the runner answers within 30 seconds).
     if (!shared.host) shared.checkHost = true;
     return {
       hiddenBanners: store.hiddenBanners(),
-      connections: connectionsView({ google, googleEnabled: Boolean(opts.google), telegram, telegramEnabled: Boolean(opts.telegram), slack, slackEnabled: Boolean(opts.slackAuth), whatsapp, whatsappEnabled: Boolean(opts.whatsapp), proxies, host: shared.host }),
+      connections: connectionsView({ google, googleEnabled: Boolean(opts.google), telegram, telegramEnabled: Boolean(opts.telegram), slack, slackEnabled: Boolean(opts.slackAuth), whatsapp, whatsappEnabled: Boolean(opts.whatsapp), calendar, calendarEnabled: Boolean(opts.calendar), proxies, host: shared.host }),
       checking: Boolean(shared.checkHost),
       runnerSeenAt: shared.runner?.at ?? null,
     };
@@ -1293,7 +1298,10 @@ export function createApp(opts: AppOptions): Server {
     }
     if (mode === "internal") {
       try {
-        if (!opts.internalToken || !bearerMatches(req.headers.authorization, opts.internalToken)) throw new HttpError(401, "unauthorized");
+        // calendar-mcp's token opens its check and nothing else (D-90).
+        const calendarOnly = Boolean(opts.calendar) && bearerMatches(req.headers.authorization, opts.calendar!.token);
+        if (calendarOnly && url.pathname !== "/internal/calendar/authorize") throw new HttpError(401, "unauthorized");
+        if (!calendarOnly && (!opts.internalToken || !bearerMatches(req.headers.authorization, opts.internalToken))) throw new HttpError(401, "unauthorized");
         if (!String(req.headers.host ?? "") || !opts.allowedHosts.includes(String(req.headers.host).toLowerCase())) throw new HttpError(403, "unknown host");
         await handleInternal(req, res, url);
       } catch (err) {

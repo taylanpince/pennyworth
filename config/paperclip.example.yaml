@@ -64,6 +64,11 @@ mcp_servers:
   buildkite:
     url: http://buildkite-mcp:8093/mcp
     bearer_token_env_var: PENNYWORTH_BUILDKITE_MCP_TOKEN
+  # Your own calendar, written on your word (D-90): events with guests and Meet, and changes to the ones it made;
+  # the board checks every write against your comment. Needs compose.calendar.yaml; the Assistant only.
+  calendar:
+    url: http://calendar-mcp:8094/mcp
+    bearer_token_env_var: PENNYWORTH_CALENDAR_MCP_TOKEN
   paperclip_tasks:
     command: node
     args: [/opt/pennyworth/paperclip-tasks-mcp.mjs]
@@ -205,7 +210,7 @@ agents:
     timeout_sec: 3600
     # Public web pages and search via OpenAI's cached index only (D-19).
     web_search: cached
-    mcp_servers: [slack, telegram, google_workspace, primer, glean, github, clickhouse, cloudflare, jira, buildkite, paperclip_tasks, ops_mcp]
+    mcp_servers: [slack, telegram, google_workspace, primer, glean, github, clickhouse, cloudflare, jira, buildkite, calendar, paperclip_tasks, ops_mcp]
     enabled_tools:
       # Reads only, on request (D-29); the scout tools stay with the Telegram Scout.
       telegram: [list_allowed_chats, read_chat_history, search_chat_history, get_new_messages]
@@ -225,6 +230,8 @@ agents:
       buildkite: [current_user, user_token_organization, list_pipelines, get_pipeline, list_builds, get_build, get_build_test_engine_runs, list_jobs, get_job, search_logs, tail_logs, read_logs, list_artifacts_for_build, list_artifacts_for_job, get_artifact, list_annotations, list_tests, get_test, list_test_runs, get_test_run, get_failed_executions]
       # Reads, and Jira issues opened, edited, moved and commented on, only when asked (D-69). Never deletes.
       jira: [getAccessibleAtlassianResources, atlassianUserInfo, search, getJiraIssue, listJiraIssueComments, searchJiraIssuesUsingJql, getConfluenceContent, searchConfluence, discover, executeRead, createJiraIssue, editJiraIssue, transitionJiraIssue, addOrEditJiraIssueComment]
+      # Events on the user's calendar, only on their comment; the board checks it (D-90).
+      calendar: [calendar_free_busy, calendar_create_event, calendar_update_event, calendar_delete_event]
       # task_create_engineer_task: Engineer sub-tasks that wait for the user's go-ahead (D-24).
       # task_create_subtasks: the user's own subtasks of one of their tasks, folded into it on the board (D-68).
       # task_schedule, task_recurring: board moves on a date and recurring tasks (D-25). task_merge: merging tasks (D-56).

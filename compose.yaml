@@ -42,6 +42,7 @@ services:
         PENNYWORTH_BOARD_TOKEN="$$(cat /run/secrets/board_internal_token)"
         PENNYWORTH_WHATSAPP_MCP_TOKEN="$$(cat /run/secrets/whatsapp_mcp_token 2>/dev/null || true)"
         PENNYWORTH_CALENDAR_WRITE_TOKEN="$$(cat /run/secrets/calendar_write_token 2>/dev/null || true)"
+        PENNYWORTH_CALENDAR_MCP_TOKEN="$$(cat /run/secrets/calendar_mcp_token 2>/dev/null || true)"
         && exec /usr/bin/tini -- docker-entrypoint.sh "$$@"
       - paperclip
     command: ["node", "--import", "./server/node_modules/tsx/dist/loader.mjs", "server/dist/index.js"]

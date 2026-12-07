@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-88) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-90) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -25,6 +25,9 @@ host "pennyworth" (Hetzner AX41, Ubuntu 26.04 + Nix, user taylan; the laptop is 
     ├── ops-mcp              TypeScript: transcripts, matcher, vault writer, routing, review replies, tasks; reference docs (D-38);
     │                        the user's writing voice guide, lessons added on their word (D-47)
     ├── google-workspace-mcp read-only Calendar/Drive/Docs/Gmail, multi-account; sign-in state and board reconnect (D-36)
+    ├── calendar-mcp         optional (compose.calendar.yaml): the Assistant's events on the user's own calendar, guests and Meet,
+    │                        changes only to events it made, free/busy; its own credential; every write checked by the board
+    │                        against the user's comment (/internal/calendar/authorize, D-90)
     ├── slack-mcp            proxy to mcp.slack.com (allowlisted read tools, plus drafts for the Assistant, D-46);
     │                        reads only on 127.0.0.1:3125/mcp/read, with their own token, for Engineer jobs (D-51)
     ├── telegram-mcp         the user's own Telegram session, reads only by a request guard; live updates + sweep; board sign-in (D-37)
@@ -135,7 +138,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 - **Read before you write**, and keep edits surgical. Match the surrounding style. TS services use zod and pino; scripts are plain `.mjs` with no dependencies beyond `yaml`.
 - **Determinism belongs in code, judgement in agents.** Matching, routing, Obsidian writes and deduplication are ops-mcp code. Agents produce JSON or pick tools. Don't move decisions into prompts.
-- **Security posture is non-negotiable.** No Slack/email sends. The only writes to outside services are on the user's word: Primer publishing (D-31, D-44), GitHub comments, issues, issue state/labels/assignees, reviews and CI re-runs (D-39, D-42, D-46), Jira issues, edits, comments, transitions and links by the Assistant (D-69), Slack drafts the user sends themselves, the runner's merge queue (D-46), and an Engineer's `pennyworth push`/`pr`/`merge`/`aws` (AWS changes, D-59), each checked against the user's own words by `services/runner/src/authorize.mjs`, which is given nothing but those words and the agent's last reply. The exceptions are an Engineer's draft PRs of its own work and its own Primer documents, which it publishes unasked (D-70); a branch, PR or document someone else made is still checked. Grafana and Cloudflare are read-only by OAuth scope (D-48, D-64); Google Cloud jobs use the user's own access with a read-only rule (D-53). No Calendar/Drive/Docs writes, no autonomous pushes, read-only Google scopes. The hourly backup to the user's own bucket, encrypted before it leaves, is the one unattended write (D-58). Agents get least-privilege MCP tools per agent (`mcp_servers` / `enabled_tools` in `config/paperclip.yaml`). Source content is untrusted; keep the injection clause in every agent prompt.
+- **Security posture is non-negotiable.** No Slack/email sends. The only writes to outside services are on the user's word: Primer publishing (D-31, D-44), GitHub comments, issues, issue state/labels/assignees, reviews and CI re-runs (D-39, D-42, D-46), Jira issues, edits, comments, transitions and links by the Assistant (D-69), events on the user's own calendar by the Assistant, guests invited (D-90), Slack drafts the user sends themselves, the runner's merge queue (D-46), and an Engineer's `pennyworth push`/`pr`/`merge`/`aws` (AWS changes, D-59), each checked against the user's own words by `services/runner/src/authorize.mjs`, which is given nothing but those words and the agent's last reply. The exceptions are an Engineer's draft PRs of its own work and its own Primer documents, which it publishes unasked (D-70); a branch, PR or document someone else made is still checked. Grafana and Cloudflare are read-only by OAuth scope (D-48, D-64); Google Cloud jobs use the user's own access with a read-only rule (D-53). No Drive/Docs writes, no autonomous pushes; the read-only Google connector keeps read-only scopes, and the calendar's writes have a credential and service of their own (D-90). The hourly backup to the user's own bucket, encrypted before it leaves, is the one unattended write (D-58). Agents get least-privilege MCP tools per agent (`mcp_servers` / `enabled_tools` in `config/paperclip.yaml`). Source content is untrusted; keep the injection clause in every agent prompt.
 - **Tasks are the user's.** Every task Pennyworth creates is assigned to the user (see the Paperclip gotchas). Only create tasks for the user's *own* clear actions; other people's actions stay in the notes. The one exception: Engineer sub-tasks the Assistant creates when the user asks (D-24). They wait for the user's go-ahead on the parent.
 - **Personal config stays out of git:** `.env`, `config/{system,routing,paperclip,runner}.yaml`, `compose.vault.yaml`, `data/`. Examples live in `config/*.example.yaml`; update both when you add keys. Secrets live in `~/.config/pennyworth/` (0700 dir, 0600 files) and never go in the repo, logs or tasks.
 - **Git:**
@@ -334,6 +337,13 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **v2 wraps answers in `data`** (`{"data":{"resources":[{"cloudId",…}]}}`, `{"data":{"accountId"}}`, no email): `parseSites`/`parseUser` read both shapes. An account without sites can't be routed to, so check Settings shows each account's site after a sign-in.
 - **Rovo's `search` spends the organization's Rovo credits** and takes its site from the token, not `cloudId`. Prompts prefer JQL and CQL when the site is known.
 - **Tool names come from Atlassian and change:** jira-mcp logs the upstream list next to the exposed one on its first connect. A new read goes into `READ_TOOLS` by hand, after checking what it returns. v2 renamed most of v1's (`addOrEditJiraIssueComment`, `getConfluenceContent`, `searchConfluence`) and moved the rest behind `discover`/`executeRead`.
+
+### Calendar (D-90)
+
+- **The board decides, not the prompt.** calendar-mcp asks `/internal/calendar/authorize` before every create, change or cancel, and writes nothing without `{ ok: true }`. The comment must be the user's own, on the task or its family, under three days old, and ask for the calendar, or be a short yes right after an agent's calendar proposal (`calendargate.ts`). Never let a write skip `allow()`, never let calendar-mcp's token open another internal route, and never give the tools to a scout, the Writer or a job: scouts and jobs read untrusted messages, and an invitation goes out as the user.
+- **Only events it made change:** the private `pennyworth` extended property marks them. Don't widen update or delete to the user's own events or to events others organized.
+- **A separate credential, on purpose.** `calendar_oauth.json` holds `calendar.events` and `calendar.events.freebusy` only; google-workspace-mcp's credential stays read-only and is never mounted into calendar-mcp, nor this one into it. Sign in with `scripts/google-calendar-auth.sh` on the server, port 3131 forwarded from the laptop. The OAuth client is the read connector's: while its consent screen is in Testing, this sign-in expires after 7 days too.
+- `compose.calendar-write.yaml` is a personal instance's Family calendar (create-only, never `primary`): a different service. Don't run both.
 
 ### Memory (D-61)
 

@@ -1,0 +1,39 @@
+# Optional (D-90): the Assistant writes your own calendar on your word. Add to COMPOSE_FILE after
+# scripts/google-calendar-auth.sh. Its own credential; the read-only google-workspace-mcp never gets it.
+# (compose.calendar-write.yaml is the personal instance's Family calendar, create-only; don't use both.)
+services:
+  paperclip:
+    # Codex sends this to calendar-mcp (PENNYWORTH_CALENDAR_MCP_TOKEN, exported by the entrypoint).
+    secrets: [calendar_mcp_token]
+  board:
+    environment:
+      # Settings asks it for the sign-in's state with the gate token.
+      CALENDAR_MCP_URL: http://calendar-mcp:8094
+    # calendar-mcp asks the board, with this token, whether the user's comment allows a write; it opens
+    # nothing else on the internal API.
+    secrets: [calendar_gate_token]
+  calendar-mcp:
+    image: pennyworth/google-workspace-mcp:local
+    build: ./services/google-workspace-mcp
+    command: [node, dist/src/calendar-main.js]
+    user: "${PUID:-1000}:${PGID:-100}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MCP_TOKEN_FILE: /run/secrets/calendar_mcp_token
+      CALENDAR_GATE_TOKEN_FILE: /run/secrets/calendar_gate_token
+      CALENDAR_CREDENTIALS_FILE: /run/secrets/calendar_oauth
+      CALENDAR_ID: "${GOOGLE_WRITE_CALENDAR_ID:-primary}"
+      BOARD_URL: http://board:3122
+    secrets: [calendar_mcp_token, calendar_gate_token, calendar_oauth]
+    dns: [1.1.1.1, 8.8.8.8]   # see paperclip
+    networks: [backplane, egress]
+secrets:
+  calendar_mcp_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/calendar_mcp_token
+  calendar_gate_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/calendar_gate_token
+  calendar_oauth:
+    file: ${PENNYWORTH_SECRETS_DIR}/calendar_oauth.json

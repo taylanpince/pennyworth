@@ -20,6 +20,10 @@ services/*/src/policy.ts
 services/telegram-mcp/src/guard.ts
 services/github-mcp/src/github.ts
 services/paperclip-tasks-mcp/*
+services/google-workspace-mcp/src/calendar-assistant.ts   # the Assistant's calendar writes (D-90)
+services/google-workspace-mcp/src/calendar-main.ts
+services/google-workspace-mcp/src/calendar-writer.ts
+services/board/src/calendargate.ts                         # the check on them: only the user's comment
 
 # Memory and the supervisor: only the user's word, limits in code
 services/board/src/memoryapi.ts

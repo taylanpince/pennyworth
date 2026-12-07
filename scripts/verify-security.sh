@@ -143,6 +143,12 @@ for c in $containers; do
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
         && pass "github-mcp: only its secrets mounted" || fail "github-mcp has unexpected mounts: $mounts"
       ;;
+    *calendar-mcp*)
+      # The Assistant's calendar writes (D-90): backplane only, nothing but its secrets.
+      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "calendar-mcp: no published ports" || fail "calendar-mcp publishes ports"
+      ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
+        && pass "calendar-mcp: only its secrets mounted" || fail "calendar-mcp has unexpected mounts: $mounts"
+      ;;
     *board*)
       # 3120 is the trusted local board; 3121 (LAN, D-23) may be published, but only serves paired devices.
       local_port="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3120/tcp")}}')"
@@ -213,6 +219,9 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # with it lists its tools, and only the Assistant's list has writes.
   jira_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const W=/^(createJiraIssue|editJiraIssue|transitionJiraIssue|addOrEditJiraIssueComment|executeWrite|executeDestructive)$/; process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("jira")).map(([k,a])=>{const t=a.enabled_tools?.jira; return k+(Array.isArray(t)?(t.some(n=>W.test(n))?"=writes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
   { [ -z "$jira_agents" ] || [ "$jira_agents" = "assistant=writes writer=reads " ] || [ "$jira_agents" = "assistant=writes " ]; } && pass "$a: Jira is disabled, or the Assistant's (with writes) and the Writer's (reads only)" || fail "$a: Jira given to: $jira_agents"
+  # The calendar (D-90): writes on the user's word, for the Assistant only, never the scouts or the Writer.
+  cal_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).some(n=>/^calendar/.test(n))).map(([k])=>k+": ").sort().join(""))' "$a")"
+  { [ -z "$cal_agents" ] || [ "$cal_agents" = "assistant: " ]; } && pass "$a: calendar writes are disabled or limited to the Assistant" || fail "$a: calendar writes given to: $cal_agents"
   # The supervisor (D-76): the board and tasks only (no outside reads), and the only one that assigns from the board.
   sup="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const a=c.agents?.supervisor; const others=Object.entries(c.agents??{}).filter(([k,x])=>k!=="supervisor"&&(x.enabled_tools?.paperclip_tasks??[]).some(t=>t==="task_assign"||t==="board_overview")).map(([k])=>k); process.stdout.write(!a?"none":JSON.stringify(a.mcp_servers)+" "+others.join(","))' "$a")"
   { [ "$sup" = "none" ] || [ "$sup" = '["paperclip_tasks"] ' ]; } && pass "$a: the supervisor reads only the board and tasks, and nobody else assigns from the board" || fail "$a: the supervisor's servers or the assign tool changed: $sup"
@@ -402,7 +411,18 @@ tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelp
   && grep -q 'gleanTokenFile: join(secrets, "glean_mcp_read_token")' services/runner/src/config.mjs \
   && grep -q 'const reads = observes(engine.kind) ? privateReads(cfg) : \[\];' services/runner/src/engines.mjs \
   && pass "runner: the Engineer's push, merge, and pr and Primer publishing beyond its own work (D-70), are checked against the user's words only (services/runner/src/authorize.mjs); jobs hold only read tokens, and Slack, Glean and other tasks go to Claude Code and Codex only" || fail "runner: the Engineer's tools or their check changed: $tools"
-pass "no email/Slack/Telegram send or calendar write tool is configured for any agent"
+pass "no email/Slack/Telegram send tool is configured for any agent"
+# The calendar (D-90): every write asks the board first, which checks the user's comment in code; its token opens nothing
+# else on the internal API; only events Pennyworth made can change; the read-only connector never holds the write credential.
+[ "$(grep -c 'await this.allow({' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && grep -qF 'if (ev.extendedProperties?.private?.[MARKER] !== "1" || ev.organizer?.self === false)' services/google-workspace-mcp/src/calendar-assistant.ts \
+  && grep -qF 'if (res.ok && j.ok === true) return { ok: true };' services/google-workspace-mcp/src/calendar-main.ts \
+  && grep -qF 'if (calendarOnly && url.pathname !== "/internal/calendar/authorize") throw new HttpError(401, "unauthorized");' services/board/src/app.ts \
+  && grep -qF "if (!isUsers(comment, me)) return { ok: false, reason: \"the comment it names isn't the user's own\" };" services/board/src/calendargate.ts \
+  && ! grep -q 'calendar' <(sed -n '/^  google-workspace-mcp:/,/^  [a-z-]*:$/p' compose.yaml | grep -v CALENDAR_ID) \
+  && ! grep -rq 'calendar-mcp\|calendar_oauth' services/runner/src \
+  && pass "calendar-mcp: every write is checked against the user's comment by the board, only on events it made; jobs and the read-only connector never get it" \
+  || fail "calendar-mcp: the check on calendar writes changed"
 
 echo
 [ "$fails" -eq 0 ] && echo "All security checks passed." || { echo "$fails security check(s) failed."; exit 1; }

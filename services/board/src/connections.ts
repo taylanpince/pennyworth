@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CalendarStatus } from "./calendargate.js";
 import type { GoogleAccountStatus } from "./google.js";
 import type { McpAuthStatus } from "./mcpauth.js";
 import type { SignInProvider } from "./signins.js";
@@ -77,6 +78,9 @@ export interface ConnectionInputs {
   slackEnabled: boolean;
   whatsapp?: { state?: string } | null;
   whatsappEnabled: boolean;
+  /** calendar-mcp's sign-in (D-90): null when set up but not answering. */
+  calendar?: CalendarStatus | null;
+  calendarEnabled?: boolean;
   /** The OAuth proxies the board can sign in (D-38, D-48, D-57, D-64): null when set up but not answering. */
   proxies: Partial<Record<"glean" | "grafana" | "clickhouse" | "cloudflare" | "jira" | "primer" | "buildkite", McpAuthStatus | null>>;
   host?: HostReport;
@@ -136,6 +140,24 @@ export function connectionsView(i: ConnectionInputs): Connection[] {
     accounts: googleAccounts,
     action: i.googleEnabled ? { kind: "panel", panel: "google" } : { kind: "command", command: "scripts/google-auth.sh --email you@example.com --primary" },
   });
+
+  // The Assistant's calendar writes (D-90): only where compose.calendar.yaml is on.
+  if (i.calendarEnabled) {
+    const c = i.calendar;
+    const state: ConnectionState = !c ? "unknown" : c.state === "ok" ? "ok" : c.state === "missing" ? "off" : c.state === "expired" ? "attention" : "unknown";
+    out.push({
+      id: "calendar",
+      name: "Google Calendar (writes)",
+      group: "board",
+      purpose: "Events on your own calendar, with guests and Meet links, when your comment asks Alfred. It can change or cancel only the events it made.",
+      usedBy: "Alfred",
+      state,
+      ...(c === null ? { detail: "calendar-mcp didn't answer" } : c?.detail ? { detail: c.detail } : {}),
+      ...(c?.since ? { since: c.since } : {}),
+      accounts: c?.account ? [{ label: c.account, state }] : [],
+      action: { kind: "command", command: "scripts/google-calendar-auth.sh --email you@example.com", note: "On the server; forward port 3131 from the laptop first (ssh -N -L 3131:127.0.0.1:3131)." },
+    });
+  }
 
   // Slack: the board's sign-in when it's on (compose.connections.yaml), and the runner's read of the profile either way.
   const slackHost = fromHost(i.host, "slack");
