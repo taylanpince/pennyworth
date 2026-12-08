@@ -61,8 +61,11 @@ const WINDOW_MS = 3 * 86_400_000;
 const DAY_MS = 86_400_000;
 /** How long calendar-mcp has to give a grant back after Google refused the write. */
 const REFUND_MS = 10 * 60_000;
-/** Writes and guests one comment can allow, writes a day in all, and guests on one event. */
-export const CALENDAR_CAPS = { perComment: 10, guestsPerComment: 50, perDay: 40, attendees: 25 };
+/**
+ * Writes and guests one comment can allow, writes a day in all, and guests on one event. A series is one write.
+ * Sized for one approval rebuilding a week of 1:1s and huddles (PEN-7773: about 20 series, 50 guests).
+ */
+export const CALENDAR_CAPS = { perComment: 25, guestsPerComment: 120, perDay: 60, attendees: 25 };
 
 const Ref = z.string().regex(/^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/);
 export const CalendarGateSchema = z

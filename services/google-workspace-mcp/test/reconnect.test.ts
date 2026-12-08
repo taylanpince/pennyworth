@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MultiWorkspace } from "../src/accounts.js";
-import { CALENDAR_WRITE_SCOPES, SCOPES, scopesFor } from "../src/google.js";
+import { CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE, SCOPES, scopesFor } from "../src/google.js";
 import { Reconnect } from "../src/reconnect.js";
 
 const credsFile = () => {
@@ -59,7 +59,7 @@ describe("reconnect from the board", () => {
     const q = new URL(url).searchParams;
     expect(q.get("client_id")).toBe("cid");
     expect(q.get("redirect_uri")).toBe(redirect);
-    expect(q.get("scope")).toBe([...SCOPES, ...CALENDAR_WRITE_SCOPES].join(" "));
+    expect(q.get("scope")).toBe([...SCOPES, ...CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE].join(" "));
     expect(new URL(r.start("me@side.io", redirect).url).searchParams.get("scope")).toBe(SCOPES.join(" "));
     expect(q.get("login_hint")).toBe("me@work.com");
     expect(q.get("code_challenge_method")).toBe("S256");

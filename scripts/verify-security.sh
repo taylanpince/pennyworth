@@ -198,9 +198,11 @@ pass "ops-mcp exposes no delete/replace/arbitrary-write tools (see services/ops-
 # The primary account's consent adds the calendar's writes (D-90), used by calendar-mcp only; this service stays GET-only.
 [ "$(sed -n '/^export const SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -c 'readonly"')" = 3 ] \
   && [ "$(sed -n '/^export const CALENDAR_WRITE_SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -oE '"https[^"]+"' | tr '\n' ' ')" = '"https://www.googleapis.com/auth/calendar.events" "https://www.googleapis.com/auth/calendar.events.freebusy" ' ] \
+  && grep -qxF 'export const MEET_SETTINGS_SCOPE = "https://www.googleapis.com/auth/meetings.space.settings";' services/google-workspace-mcp/src/google.ts \
+  && grep -qF 'export const scopesFor = (primary: boolean) => (primary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE] : SCOPES);' services/google-workspace-mcp/src/google.ts \
   && ! grep -qE 'method: "(POST|PATCH|PUT|DELETE)"' services/google-workspace-mcp/src/workspace.ts \
-  && ! grep -q 'CALENDAR_WRITE_SCOPES\|calendar-assistant' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/main.ts \
-  && pass "google-workspace-mcp: read-only scopes, plus the calendar's two on the primary account for calendar-mcp; GET-only client code" \
+  && ! grep -q 'CALENDAR_WRITE_SCOPES\|MEET_SETTINGS_SCOPE\|calendar-assistant' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/main.ts \
+  && pass "google-workspace-mcp: read-only scopes, plus the calendar's two and Meet's settings on the primary account for calendar-mcp; GET-only client code" \
   || fail "google-workspace-mcp: its scopes or client code changed"
 # Slack: reads, plus saving a draft by exact name with fixed arguments; the name guard refuses every other write (D-46).
 grep -qF 'export const DRAFT_TOOL = "slack_send_message_draft";' services/slack-mcp/src/policy.ts && grep -qF 'export const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];' services/slack-mcp/src/policy.ts \
@@ -428,6 +430,8 @@ pass "no email/Slack/Telegram send tool is configured for any agent"
 # Writes are charged when allowed and given back only when Google answered without making the change.
 [ "$(grep -c 'return this.write({' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
   && [ "$(grep -c 'sendUpdates=' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'await this.meetSettings(' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'await this.meetSettings(' <(sed -n '/return this.write({/,/^    });$/p' services/google-workspace-mcp/src/calendar-assistant.ts))" = 3 ] \
   && grep -qF 'if (err instanceof NotWritten || err instanceof CalendarRefused) await this.refund(r.grant).catch(() => {});' services/google-workspace-mcp/src/calendar-assistant.ts \
   && grep -qF 'if (ev.extendedProperties?.private?.[MARKER] !== "1" || ev.organizer?.self === false)' services/google-workspace-mcp/src/calendar-assistant.ts \
   && grep -qF 'if (res.ok && j.ok === true && typeof j.grant === "string") return { ok: true, grant: j.grant };' services/google-workspace-mcp/src/calendar-main.ts \
