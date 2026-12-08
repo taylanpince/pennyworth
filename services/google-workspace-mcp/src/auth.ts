@@ -19,8 +19,12 @@ const SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
   "https://www.googleapis.com/auth/gmail.readonly",
 ];
-// Kept in step with CALENDAR_WRITE_SCOPES in google.ts (this file has no local imports).
-const CALENDAR_WRITE_SCOPES = ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.events.freebusy"];
+// Kept in step with CALENDAR_WRITE_SCOPES and MEET_SETTINGS_SCOPE in google.ts (this file has no local imports).
+const CALENDAR_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy",
+  "https://www.googleapis.com/auth/meetings.space.settings",
+];
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {

@@ -11,7 +11,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { AssistantCalendar, CalendarRefused, CreateInput, DeleteInput, FreeBusyInput, UpdateInput, type Gate, type Refund } from "./calendar-assistant.js";
-import { CALENDAR_WRITE_SCOPES, type StoredCredentials } from "./google.js";
+import { CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE, type StoredCredentials } from "./google.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "calendar-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
 const secret = (file: string | undefined) => (file ? readFileSync(file, "utf8").trim() : "");
@@ -26,7 +26,7 @@ const port = Number(process.env.PORT ?? 8094);
 type Account = { refresh_token: string; scopes?: string[]; client_id?: string; client_secret?: string };
 type CredsFile = { client_id?: string; client_secret?: string; primary?: string; accounts?: Record<string, Account> };
 /** The primary Google account, once its consent includes the calendar's writes; read on every call, so a Reconnect applies at once. */
-function account(): { email?: string; creds: StoredCredentials } {
+function account(): { email?: string; creds: StoredCredentials; meetSettings: boolean } {
   const c = JSON.parse(readFileSync(credsFile, "utf8")) as CredsFile;
   const email = c.primary;
   const a = email ? c.accounts?.[email] : undefined;
@@ -34,7 +34,7 @@ function account(): { email?: string; creds: StoredCredentials } {
   if (!clientId || !a?.refresh_token) throw new CalendarRefused("Google isn't signed in: the user connects it in Settings, Google");
   if (!CALENDAR_WRITE_SCOPES.every((s) => a.scopes?.includes(s)))
     throw new CalendarRefused(`calendar writes aren't allowed yet: the user reconnects ${email} in Settings, Google, once`);
-  return { email, creds: { client_id: clientId, client_secret: a.client_secret ?? c.client_secret, refresh_token: a.refresh_token } };
+  return { email, creds: { client_id: clientId, client_secret: a.client_secret ?? c.client_secret, refresh_token: a.refresh_token }, meetSettings: Boolean(a.scopes?.includes(MEET_SETTINGS_SCOPE)) };
 }
 
 /** The board's check (D-90). It fails closed: no answer, no write. */
@@ -75,14 +75,14 @@ const TOOLS = {
     run: (a: unknown) => calendar.create(a),
     write: true,
     description:
-      "Put an event on the user's own calendar, only when the user's comment asks for it. `comment` is that comment's id (from task_comments) and `task` the task it's on: the board checks it's the user's own and asks for this, and refuses otherwise. Guests in `attendees` get Google's invitation from the user; `meet: true` adds a Google Meet link. `request_id` must stay the same on a retry (the task plus what the event is, e.g. PEN-12-design-review). Times carry their UTC offset, or `date` for all-day.",
+      "Put an event on the user's own calendar, only when the user's comment asks for it. `comment` is that comment's id (from task_comments) and `task` the task it's on: the board checks it's the user's own and asks for this, and refuses otherwise. Guests in `attendees` get Google's invitation from the user; `meet: true` adds a Google Meet link. A series is one event with `recurrence` (`frequency` daily/weekly/monthly, `interval` 2 for every other, `weekdays` for a weekly one, `until` or `count`, and `skip`: dates with no meeting), and needs `timeZone` on start and end. `meet_artifacts` (`recording`, `transcript`, `notes` for Gemini notes) turns on what Meet does by itself in the call, for every meeting of a series; the answer's `meet_settings` says whether it took. `request_id` must stay the same on a retry (the task plus what the event is, e.g. PEN-12-design-review). Times carry their UTC offset, or `date` for all-day. Before making a series, check the calendar for one that already exists.",
   },
   calendar_update_event: {
     input: UpdateInput,
     run: (a: unknown) => calendar.update(a),
     write: true,
     description:
-      "Move or change an event Pennyworth made (its id from calendar_create_event or the calendar reads), only when the user's comment asks for it; `task` and `comment` as for calendar_create_event. Give only what changes; `attendees` replaces the guest list. Guests get Google's update. Events the user or someone else made can't be changed here.",
+      "Move or change an event Pennyworth made (its id from calendar_create_event or the calendar reads), only when the user's comment asks for it; `task` and `comment` as for calendar_create_event. Give only what changes; `attendees` replaces the guest list; `recurrence` replaces a series' cadence (on the series' own id, not one meeting's); `meet_artifacts` as for calendar_create_event. On a series' id the change applies to every meeting; on one meeting's id, to that one. Guests get Google's update. Events the user or someone else made can't be changed here.",
   },
   calendar_delete_event: {
     input: DeleteInput,
@@ -147,7 +147,7 @@ async function authStatus(): Promise<Record<string, unknown>> {
   try {
     const a = account();
     await calendar.token();
-    body = { configured: true, state: "ok", account: a.email };
+    body = { configured: true, state: "ok", account: a.email, ...(a.meetSettings ? {} : { detail: "Reconnect Google once to let Alfred turn on recording, transcripts and Gemini notes in Meet." }) };
   } catch (err) {
     const msg = (err as Error).message;
     const missing = /isn't signed in|aren't allowed yet|ENOENT/.test(msg);

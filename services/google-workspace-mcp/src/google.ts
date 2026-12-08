@@ -16,8 +16,14 @@ export const CALENDAR_WRITE_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.freebusy",
 ];
 
-/** The scopes an account's consent asks for: the primary's add the calendar's writes. */
-export const scopesFor = (primary: boolean) => (primary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES] : SCOPES);
+/**
+ * Also asked of the primary account: settings of the Meet calls on the user's calendar, so calendar-mcp can turn on
+ * recording, transcripts and Gemini notes for a meeting it made, when asked. Optional: writes work without it.
+ */
+export const MEET_SETTINGS_SCOPE = "https://www.googleapis.com/auth/meetings.space.settings";
+
+/** The scopes an account's consent asks for: the primary's add the calendar's writes and Meet's settings. */
+export const scopesFor = (primary: boolean) => (primary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE] : SCOPES);
 
 export interface StoredCredentials {
   client_id: string;

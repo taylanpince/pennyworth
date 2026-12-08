@@ -148,31 +148,39 @@ describe("the calendar check (D-90)", () => {
     const task = make({ assigneeUserId: ME });
     issues.push(task);
     const refund = (grant: string) => call("/internal/calendar/refund", { grant }, GATE);
+    let used = 0;
     const asked = comment(task.id, "Set up the weekly sync for the team", { user: ME });
     expect((await ask(task, asked, { attendees: CALENDAR_CAPS.attendees + 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/guests on one event/) });
     // A write Google refused comes back, once: trying again costs nothing.
     const first = (await ask(task, asked, { attendees: 0 })).json.grant;
     expect((await refund(first)).json).toEqual({ ok: true });
     expect((await refund(first)).json).toEqual({ ok: false });
-    for (let i = 0; i < CALENDAR_CAPS.perComment; i++) expect((await ask(task, asked, { attendees: 0 })).json).toEqual(allowed);
-    expect((await ask(task, asked, { attendees: 0 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/at most 10/) });
+    for (let i = 0; i < CALENDAR_CAPS.perComment; i++, used++) expect((await ask(task, asked, { attendees: 0 })).json).toEqual(allowed);
+    expect((await ask(task, asked, { attendees: 0 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(`at most ${CALENDAR_CAPS.perComment}`) });
     // PEN-8152's probe: one "move" comment can't update the same event without limit, rotating guests.
     const move = comment(task.id, "Move the review to 4pm", { user: ME });
     let granted = 0;
     for (let i = 0; i < 20; i++) if ((await ask(task, move, { action: "update", attendees: 25 })).json.ok) granted++;
-    expect(granted).toBe(2);
+    expect(granted).toBe(Math.floor(CALENDAR_CAPS.guestsPerComment / 25));
+    used += granted;
     const guests = comment(task.id, "Invite the whole team to three planning meetings next week", { user: ME });
-    expect((await ask(task, guests, { attendees: 25 })).json).toEqual(allowed);
-    expect((await ask(task, guests, { attendees: 25 })).json).toEqual(allowed);
-    expect((await ask(task, guests, { attendees: 1 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(/50 guests in all/) });
-    // 10 + 2 + 2 so far today; fill the day with fresh comments up to 40.
-    let used = 14;
+    for (let n = 0; n + 20 <= CALENDAR_CAPS.guestsPerComment; n += 20, used++) expect((await ask(task, guests, { attendees: 20 })).json).toEqual(allowed);
+    expect((await ask(task, guests, { attendees: 20 })).json).toMatchObject({ ok: false, reason: expect.stringMatching(`${CALENDAR_CAPS.guestsPerComment} guests in all`) });
+    // Fill the day with fresh comments.
     while (used < CALENDAR_CAPS.perDay) {
       const c = comment(task.id, `Book ${used} minutes with Ana tomorrow`, { user: ME });
       for (let i = 0; i < CALENDAR_CAPS.perComment && used < CALENDAR_CAPS.perDay; i++, used++) expect((await ask(task, c, { attendees: 0 })).json).toEqual(allowed);
     }
     const late = comment(task.id, "Book 15 minutes with Ben tomorrow", { user: ME });
     expect((await ask(task, late, { attendees: 0 })).status).toBe(429);
+  });
+
+  it("allows one approval to rebuild a week of recurring 1:1s and huddles", async () => {
+    const task = make({ assigneeUserId: ME });
+    issues.push(task);
+    comment(task.id, "The proposal is approved. Shall I set up the 20 recurring meetings from it, with Meet and transcripts?", { agent: ALFRED });
+    const yes = comment(task.id, "Yes, go ahead", { user: ME });
+    for (let i = 0; i < 20; i++) expect((await ask(task, yes, { attendees: i < 3 ? 8 : 1 })).json).toEqual(allowed);
   });
 
   it("reads an ask for the calendar only from a verb for that action and something on a calendar", () => {
