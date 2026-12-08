@@ -30,6 +30,26 @@ if (args[0] === "api" && args[1] === "graphql" && field("query")?.includes("auth
   process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: { ...open, ...pr } } } }));
   process.exit(0);
 }
+// Approving and readying a PR (D-93): a colleague's draft, #7 on acme/app, unless gh-brief.json says
+// otherwise (PR number → pullRequest); the review and the mutation are logged, never sent.
+if (args[0] === "api" && args[1] === "graphql" && field("query")?.includes("viewer { login }")) {
+  const briefs = join(dirname(process.env.FAKE_LOG), "gh-brief.json");
+  const number = Number(field("number"));
+  const pr = (existsSync(briefs) ? JSON.parse(readFileSync(briefs, "utf8")) : {})[number] ?? {};
+  const base = { id: `PR_${number}`, number, url: `https://github.com/${field("owner")}/${field("repo")}/pull/${number}`, state: "OPEN", isDraft: true, headRefOid: "head-7", author: { login: "lee" }, viewerLatestReview: null };
+  process.stdout.write(JSON.stringify({ data: { viewer: { login: "taylan" }, repository: { pullRequest: { ...base, ...pr } } } }));
+  process.exit(0);
+}
+if (args[0] === "api" && args[1] === "-X" && args[2] === "POST" && /\/pulls\/\d+\/reviews$/.test(args[3] ?? "")) {
+  log("gh-write", args.slice(1));
+  process.stdout.write("{}");
+  process.exit(0);
+}
+if (args[0] === "api" && args[1] === "graphql" && field("query")?.includes("markPullRequestReadyForReview")) {
+  log("gh-write", ["ready", field("id")]);
+  process.stdout.write(JSON.stringify({ data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } } }));
+  process.exit(0);
+}
 if (args[0] === "pr" && args[1] === "edit") {
   log("gh", args);
   process.exit(0);

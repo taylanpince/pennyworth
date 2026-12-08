@@ -31,3 +31,12 @@ test("role migration preserves instance model and effort defaults for the same e
   assert.equal(changed.metadata.role.effort, undefined);
   assert.throws(() => provision("engineer", { ...agent, effort: "invalid" }, migrated), /unknown effort/);
 });
+
+test("github_writes gives a runner role approve and ready only (D-93)", () => {
+  const agent = { name: "Engineer", adapter: "claude_local" };
+  assert.deepEqual([...provision("engineer", { ...agent, github_writes: ["approve", "ready", "approve"] }).metadata.role.githubWrites], ["approve", "ready"]);
+  assert.equal(provision("engineer", agent).metadata.role.githubWrites, undefined);
+  assert.throws(() => provision("engineer", { ...agent, github_writes: ["merge_admin"] }), /approve and ready only/);
+  assert.throws(() => provision("engineer", { ...agent, github_writes: "approve" }), /approve and ready only/);
+  assert.throws(() => provision("maintainer", { ...agent, workflow: "maintainer", github_writes: ["ready"] }), /isn't for the maintainer workflow/);
+});

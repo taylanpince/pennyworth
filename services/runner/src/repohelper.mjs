@@ -7,7 +7,7 @@
 // its own random token, for both.
 
 /** The commands, and nothing else: verify-security.sh checks this list. */
-export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"];
+export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"];
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { startGitProxy } from "./gitproxy.mjs";

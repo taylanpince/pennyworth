@@ -1208,11 +1208,24 @@ const mergeGithub = {
     const res = JSON.parse(stdout);
     if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
   },
+  /** The PR and who we are on GitHub, for approving or readying it (D-93). */
+  async brief(repo, number) {
+    const [owner, name] = repo.split("/");
+    const { stdout } = await execFileP(await findRealGh(), ["api", "graphql", "-f", `query=${merges.BRIEF_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${name}`, "-F", `number=${number}`], { maxBuffer: 4 * 1024 * 1024 });
+    const data = JSON.parse(stdout).data;
+    return { viewer: data?.viewer?.login, pr: data?.repository?.pullRequest };
+  },
+  /** An approving review, pinned to the head that was checked: a later push isn't approved by it. */
+  async approve(repo, number, head) {
+    return githubWrite(`repos/${repo}/pulls/${number}/reviews`, { event: "APPROVE", commit_id: head }, "POST");
+  },
 };
 
-async function githubWrite(path, fields) {
-  if (!merges.WRITES.some((w) => w.method === "PUT" && w.path.test(path))) throw new Error(`refused GitHub write ${path}`);
-  const args = ["api", "-X", "PUT", path];
+async function githubWrite(path, fields, method = "PUT") {
+  if (!merges.WRITES.some((w) => w.method === method && w.path.test(path))) throw new Error(`refused GitHub write ${method} ${path}`);
+  // A review is only ever an approval, without text (D-93).
+  if (/\/reviews$/.test(path) && (fields.event !== "APPROVE" || Object.keys(fields).some((k) => !["event", "commit_id"].includes(k)))) throw new Error("refused a review that isn't a bare approval");
+  const args = ["api", "-X", method, path];
   for (const [k, v] of Object.entries(fields)) args.push("-f", `${k}=${v}`);
   const { stdout } = await execFileP(await findRealGh(), args);
   return JSON.parse(stdout || "{}");
@@ -1422,7 +1435,7 @@ async function allowWrite(ctx, action, targets, extra = {}) {
   const words = comments ? writeWords(comments) : ctx.words;
   const verdict = await authorize({ cfg, user: cfg.selfName, action, targets, words, ...extra });
   log("write checked", { issue: ctx.issue.identifier, action, targets: targets.length, allowed: verdict.allowed, how: verdict.how, reason: verdict.reason.slice(0, 200) });
-  if (!verdict.allowed) throw new UserError(`Not done: this needs ${cfg.selfName}'s go-ahead (${verdict.reason}). Say exactly what you'd ${action === "merge" ? "merge" : action === "aws" ? "run" : "publish"} and ask them; don't try again in this turn.`);
+  if (!verdict.allowed) throw new UserError(`Not done: this needs ${cfg.selfName}'s go-ahead (${verdict.reason}). Say exactly what you'd ${{ merge: "merge", aws: "run", approve: "approve", ready: "mark ready for review" }[action] ?? "publish"} and ask them; don't try again in this turn.`);
   usedCommands(words);
   (ctx.allowed ??= new Set()).add(key);
 }
@@ -1650,6 +1663,37 @@ async function agentMerge(ctx, args) {
   return `Queued ${prs.map((p) => `#${p.number}`).join(", ")}: the merges start when this run ends, one at a time${gap !== undefined ? `, ${gap} minutes apart` : ""}. Each must be approved, with green checks and a green base branch, or the queue stops and says why on the task.`;
 }
 
+/**
+ * `pennyworth approve` and `pennyworth ready` (D-93): an approving review as the user, or a draft taken
+ * out of draft, on PRs in the user's orgs. Only for roles given them (`github_writes` on the role), and
+ * each checked against the user's words like a merge. Done now, one PR at a time, in the order given.
+ */
+async function agentPrWrite(ctx, action, args) {
+  if (!ctx.githubWrites?.includes(action)) throw new UserError(`\`pennyworth ${action}\` isn't one of your tools: ask ${cfg.selfName} to do it on GitHub, or to pass it to someone who can.`);
+  const prs = merges.findPrs((Array.isArray(args.prs) ? args.prs : []).join("\n"));
+  if (!prs.length) throw new UserError("Name the pull requests as links or org/repo#number.");
+  const outside = prs.filter((p) => !repoAllowed(normalizeRepo(p.repo), cfg.allowed_orgs));
+  if (outside.length) throw new UserError(`Only PRs in ${cfg.allowed_orgs.join(", ")}: ${outside.map((p) => p.url).join(", ")}.`);
+  await allowWrite(ctx, action, prs.map((p) => p.url));
+  const lines = [];
+  for (const p of prs) {
+    try {
+      const { viewer, pr } = await mergeGithub.brief(p.repo, p.number);
+      if (!pr) throw new Error("GitHub didn't find it");
+      const d = action === "approve" ? merges.approveDecision(pr, viewer) : merges.readyDecision(pr);
+      if (d.do === "approve") await mergeGithub.approve(p.repo, p.number, pr.headRefOid);
+      else if (d.do === "ready") await mergeGithub.markReady(pr.id);
+      const done = d.do === "approve" ? `approved at ${pr.headRefOid.slice(0, 7)}` : d.do === "ready" ? "marked ready for review" : undefined;
+      lines.push(`${p.url}: ${done ?? (d.do === "skip" ? `nothing to do (${d.why})` : `not done: ${d.why}`)}`);
+      log(`pr ${action}`, { issue: ctx.issue.identifier, pr: p.url, did: d.do });
+    } catch (err) {
+      lines.push(`${p.url}: not done: GitHub refused (${String(err.stderr || err.message || err).trim().slice(0, 200)})`);
+      log(`pr ${action} failed`, { issue: ctx.issue.identifier, pr: p.url, err: String(err.stderr || err.message || err).slice(0, 300) });
+    }
+  }
+  return lines.join("\n");
+}
+
 /** The user's task an Engineer's part belongs to (D-45), or undefined. */
 async function crewParent(full) {
   if (!full.parentId) return undefined;
@@ -1791,6 +1835,8 @@ async function startJob({ issue, instructions, event = false }) {
     // A Paperclip hiccup here mustn't fail the job: without the list, it's an ordinary role.
     const assignee = (await pc.engineerAgents().catch(() => [])).find((a) => a.id === full.assigneeAgentId);
     const cad = isCadRole(assignee);
+    // PR writes beyond merging that this role was given (D-93): approving and taking out of draft.
+    const githubWrites = (assignee?.metadata?.role?.githubWrites ?? []).filter((w) => merges.ROLE_WRITES.includes(w));
     // The maintainer (D-88): Pennyworth's own repository only, and nothing private to read.
     const maint = isMaintainerRole(assignee);
     if (maint && !cfg.maintainer.repo) throw new UserError("I work on Pennyworth itself, but no repository is set: add `maintainer: { repo: <org/name> }` to config/runner.yaml.");
@@ -1891,14 +1937,14 @@ async function startJob({ issue, instructions, event = false }) {
     // The conversation (all of it for a new session, what's new for a resumed one) and where the work stands.
     const { thread, stand, words } = await conversation(issue, workspace, { instructions, resumed, persona });
     let prompt = resumed
-      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, crew, observe, thread, stand, memory })
-      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)) });
+      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, crew, observe, thread, stand, memory, prWrites: githubWrites })
+      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)), prWrites: githubWrites });
     if (runtime) prompt += `\n\n${runtime.instructions}\n\nThese CAD-specific workflow instructions replace the generic repository/commit and Primer guidance above. The current user request still defines what to design.\n`;
     if (maint) prompt += `\n\n${maintainerInstructions(cfg.maintainer.repo)}\n`;
     if (!resumed) state.set(`restarted:${issue.id}`, "");
     state.set(`tools_seen:${issue.id}`, String(TOOL_NEWS_LATEST));
     const tipsBefore = await branchTips(workspace);
-    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, ...(cad ? { allowedTools: CAD_TOOLS } : {}), ...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {}) };
+    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, githubWrites, ...(cad ? { allowedTools: CAD_TOOLS } : {}), ...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {}) };
     const helper = repoHelper.register(tools);
     let result;
     try {
@@ -2485,6 +2531,8 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   push: (ctx, args) => agentPublish(ctx, "push", args),
   pr: (ctx, args) => agentPublish(ctx, "pr", args),
   merge: agentMerge,
+  approve: (ctx, args) => agentPrWrite(ctx, "approve", args),
+  ready: (ctx, args) => agentPrWrite(ctx, "ready", args),
   engine: agentEngine,
   primer: agentPrimer,
   pass: agentPass,

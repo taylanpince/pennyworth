@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { advance, ciState, findPrs, mergeMethod, newQueue, prDecision, startOrResume, WRITES } from "../src/merges.mjs";
+import { advance, approveDecision, ciState, findPrs, mergeMethod, newQueue, prDecision, readyDecision, ROLE_WRITES, startOrResume, WRITES } from "../src/merges.mjs";
 
 const green = { state: "SUCCESS", contexts: { nodes: [{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" }] } };
 const red = { state: "FAILURE", contexts: { nodes: [{ __typename: "StatusContext", context: "buildkite/deploy", state: "FAILURE" }] } };
@@ -101,11 +101,39 @@ describe("merge queue: deciding", () => {
     assert.equal(mergeMethod({}), undefined);
   });
 
-  it("writes only merges and branch updates", () => {
-    assert.deepEqual(WRITES.map((w) => w.method), ["PUT", "PUT"]);
+  it("writes only merges, branch updates and reviews (approvals, D-93)", () => {
+    assert.deepEqual(WRITES.map((w) => w.method), ["PUT", "PUT", "POST"]);
     assert.ok(WRITES.some((w) => w.path.test("repos/o/r/pulls/1/merge")));
-    assert.ok(!WRITES.some((w) => w.path.test("repos/o/r/pulls/1/reviews")));
+    assert.ok(WRITES.some((w) => w.method === "POST" && w.path.test("repos/o/r/pulls/1/reviews")));
+    assert.ok(!WRITES.some((w) => w.path.test("repos/o/r/pulls/1/reviews/2/dismissals")));
+    assert.ok(!WRITES.some((w) => w.path.test("repos/o/r/pulls/1/comments")));
     assert.ok(!WRITES.some((w) => w.path.test("repos/o/r/git/refs/heads/master")));
+  });
+});
+
+describe("approving and readying a PR (D-93)", () => {
+  const brief = (over = {}) => ({ id: "PR_7", number: 7, state: "OPEN", isDraft: true, headRefOid: "h2", author: { login: "lee" }, viewerLatestReview: null, ...over });
+
+  it("approves a colleague's open PR, drafts too", () => {
+    assert.deepEqual(approveDecision(brief(), "taylan"), { do: "approve" });
+    assert.deepEqual(approveDecision(brief({ viewerLatestReview: { state: "APPROVED", commit: { oid: "h1" } } }), "taylan"), { do: "approve" }, "approved at an older head: approve again");
+  });
+
+  it("never tries the user's own PRs, and skips one already approved at its head", () => {
+    assert.match(approveDecision(brief({ author: { login: "Taylan" } }), "taylan").why, /GitHub doesn't let an author approve their own PR/);
+    assert.equal(approveDecision(brief({ author: { login: "Taylan" } }), "taylan").do, "stop");
+    assert.equal(approveDecision(brief({ viewerLatestReview: { state: "APPROVED", commit: { oid: "h2" } } }), "taylan").do, "skip");
+    assert.equal(approveDecision(brief({ state: "MERGED" }), "taylan").do, "stop");
+  });
+
+  it("readies an open draft only", () => {
+    assert.deepEqual(readyDecision(brief()), { do: "ready" });
+    assert.equal(readyDecision(brief({ isDraft: false })).do, "skip");
+    assert.match(readyDecision(brief({ state: "CLOSED" })).why, /#7 is closed/);
+  });
+
+  it("gives roles approve and ready, nothing else", () => {
+    assert.deepEqual(ROLE_WRITES, ["approve", "ready"]);
   });
 });
 

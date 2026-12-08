@@ -13,6 +13,7 @@ services/runner/src/aws.mjs
 services/runner/src/gcp.mjs
 services/runner/src/watches.mjs
 services/runner/src/crossreview.mjs
+services/runner/src/merges.mjs      # the runner's GitHub writes: merges, approvals, ready (D-46, D-93)
 services/runner/bin/*
 
 # What each proxy lets through
