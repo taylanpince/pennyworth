@@ -452,6 +452,12 @@ services:
     image: pennyworth/google-workspace-mcp:local
     build: ./services/google-workspace-mcp
     command: [node, dist/src/calendar-main.js]
+    # The image's own check asks google-workspace-mcp's port.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8094/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     user: "${PUID:-1000}:${PGID:-100}"
     read_only: true
     environment:

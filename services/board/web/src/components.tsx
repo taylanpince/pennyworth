@@ -542,7 +542,7 @@ export function GleanBanner({ glean, canConnect }: { glean: Board["glean"]; canC
             {glean.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>
@@ -574,7 +574,7 @@ export function GrafanaBanner({ grafana, canConnect }: { grafana: Board["grafana
             {grafana.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>
@@ -745,7 +745,7 @@ export function CloudflareBanner({ cloudflare, canConnect }: { cloudflare: Board
             {cloudflare.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>
@@ -777,7 +777,7 @@ export function BuildkiteBanner({ buildkite, canConnect }: { buildkite: Board["b
             {buildkite.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>
@@ -810,7 +810,7 @@ export function JiraBanner({ jira, canConnect }: { jira: Board["jira"]; canConne
             {jira.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>
@@ -842,7 +842,7 @@ export function ClickHouseBanner({ clickhouse, canConnect }: { clickhouse: Board
             {clickhouse.state === "missing" ? "Connect" : "Reconnect"}
           </a>
         ) : (
-          <span className="alert-hint">Connect from the board on your computer.</span>
+          <a className="btn" href="#/settings">Connect in Settings</a>
         )}
       </div>
     </div>

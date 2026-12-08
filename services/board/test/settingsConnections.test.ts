@@ -4,7 +4,7 @@ import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { connectionsView, type ConnectionInputs } from "../src/connections.js";
-import { CloudflareAuth, GleanAuth, JiraAuth } from "../src/mcpauth.js";
+import { ClickHouseAuth, CloudflareAuth, GleanAuth, JiraAuth } from "../src/mcpauth.js";
 import type { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
 
@@ -218,6 +218,70 @@ describe("Jira: one sign-in per Atlassian account (D-69)", () => {
       expect(seen.length).toBe(before);
     } finally {
       app.close();
+      lan.close();
+      store.close();
+    }
+  });
+});
+
+describe("signing a proxy in from any of the user's devices (D-92)", () => {
+  it("starts with the loopback callback and finishes with the pasted address of this device's sign-in", async () => {
+    const seen: { path: string; body: unknown }[] = [];
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const clickhouse = new ClickHouseAuth("http://ch", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+      const path = new URL(String(u)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      seen.push({ path, body });
+      if (path === "/auth/start") return json({ url: "https://auth.clickhouse.cloud/authorize?state=s1" });
+      if (path === "/auth/finish") return body.code === "good" ? json({ ok: true }) : json({ error: "invalid_grant" }, 400);
+      return json({}, 404);
+    }) as typeof fetch);
+    const store = new Store(":memory:");
+    const lan = createApp({ paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", clickhouse, allowedHosts: ["pennyworth.local:3121"], mode: "lan", lan: { url: "http://pennyworth.local:3121", clients: ["127.0.0.0/8"] } });
+    await new Promise<void>((r) => lan.listen(0, "127.0.0.1", r));
+    const call = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
+      new Promise<{ status: number; json: () => any }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port: (lan.address() as AddressInfo).port, method, path, headers }, (res) => {
+          let data = "";
+          res.on("data", (c) => (data += c));
+          res.on("end", () => resolve({ status: res.statusCode!, json: () => JSON.parse(data) }));
+        });
+        req.on("error", reject);
+        req.end(body === undefined ? undefined : JSON.stringify(body));
+      });
+    const device = store.pair(store.createPairing().code, "laptop")!;
+    const other = store.pair(store.createPairing().code, "phone")!;
+    const headers = (token?: string) => ({ host: "pennyworth.local:3121", "content-type": "application/json", "x-pennyworth-board": "1", ...(token ? { cookie: `pw_session=${token}` } : {}) });
+    const back = (state: string, code = "good") => `http://127.0.0.1:3120/clickhouse/callback?code=${code}&state=${state}`;
+    try {
+      expect((await call("POST", "/api/connections/clickhouse/start", headers(), {})).status).toBe(401);
+      const r = await call("POST", "/api/connections/clickhouse/start", headers(device), {});
+      expect(r.status).toBe(200);
+      expect(r.json().url).toMatch(/^https:\/\/auth\.clickhouse\.cloud\//);
+      expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "http://127.0.0.1:3120/clickhouse/callback" } });
+
+      const before = seen.length;
+      // Another sign-in's state, another device, or another callback: nothing reaches the proxy.
+      expect((await call("POST", "/api/connections/clickhouse/finish", headers(device), { callback: back("s2") })).status).toBe(400);
+      expect((await call("POST", "/api/connections/clickhouse/finish", headers(other), { callback: back("s1") })).status).toBe(400);
+      expect((await call("POST", "/api/connections/clickhouse/finish", headers(device), { callback: "http://127.0.0.1:3120/grafana/callback?code=good&state=s1" })).status).toBe(400);
+      expect(seen.length).toBe(before);
+
+      const done = await call("POST", "/api/connections/clickhouse/finish", headers(device), { callback: back("s1") });
+      expect(done.status).toBe(200);
+      expect(seen.at(-1)).toEqual({ path: "/auth/finish", body: { state: "s1", code: "good" } });
+      // Used once.
+      expect((await call("POST", "/api/connections/clickhouse/finish", headers(device), { callback: back("s1") })).status).toBe(400);
+
+      // The proxy's refusal comes back as the reason.
+      await call("POST", "/api/connections/clickhouse/start", headers(device), {});
+      const refused = await call("POST", "/api/connections/clickhouse/finish", headers(device), { callback: back("s1", "bad") });
+      expect(refused.status).toBe(400);
+      expect(refused.json().error).toMatch(/^Couldn't connect ClickHouse/);
+
+      // Not set up: refused before anything starts.
+      expect((await call("POST", "/api/connections/grafana/start", headers(device), {})).status).toBe(400);
+    } finally {
       lan.close();
       store.close();
     }
