@@ -4,6 +4,9 @@
 // the base branch is green. An approved draft is marked ready first: asking for it to be merged says
 // it's ready. Anything else stops the queue with a comment; nothing is ever forced, reverted or merged
 // as an admin. The only GitHub writes here are WRITES and READY_MUTATION below.
+//
+// Roles with `github_writes` (Ada, D-93) also approve a PR and take one out of draft on the user's
+// word, outside any queue: an approving review pinned to the head it checked, and the same mutation.
 
 /** Pull requests named in free text, in order: links, or org/repo#n. Duplicates dropped. */
 export function findPrs(text) {
@@ -44,11 +47,40 @@ export const COMMIT_QUERY = `query($owner: String!, $repo: String!, $oid: GitObj
 /** Marks a draft ready for review: the one GraphQL write. */
 export const READY_MUTATION = `mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`;
 
-/** The REST writes this module makes, and nothing else. */
+/** The REST writes this module makes, and nothing else. A review is only ever an approval (D-93). */
 export const WRITES = [
   { method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/merge$/ },
   { method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/update-branch$/ },
+  { method: "POST", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/reviews$/ },
 ];
+
+/** The PR writes a role may be given beyond merging (`github_writes` on the role, D-93). */
+export const ROLE_WRITES = ["approve", "ready"];
+
+/** What approving or readying a PR needs to know: who we are on GitHub, and the PR as it is now. */
+export const BRIEF_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) { id number url state isDraft headRefOid author { login } viewerLatestReview { state commit { oid } } }
+  }
+}`;
+
+/** Whether to approve the PR: { do: "approve" | "skip" | "stop", why }. GitHub never lets an author approve their own PR. */
+export function approveDecision(pr, viewer) {
+  const ref = `#${pr.number}`;
+  if (pr.state !== "OPEN") return { do: "stop", why: `${ref} is ${pr.state.toLowerCase()}` };
+  if (pr.author?.login && viewer && pr.author.login.toLowerCase() === viewer.toLowerCase()) return { do: "stop", why: `${ref} was opened as ${viewer}, and GitHub doesn't let an author approve their own PR: someone else has to` };
+  if (pr.viewerLatestReview?.state === "APPROVED" && pr.viewerLatestReview.commit?.oid === pr.headRefOid) return { do: "skip", why: `${ref} is already approved at its latest commit` };
+  return { do: "approve" };
+}
+
+/** Whether to take the PR out of draft: { do: "ready" | "skip" | "stop", why }. */
+export function readyDecision(pr) {
+  const ref = `#${pr.number}`;
+  if (pr.state !== "OPEN") return { do: "stop", why: `${ref} is ${pr.state.toLowerCase()}` };
+  if (!pr.isDraft) return { do: "skip", why: `${ref} is already ready for review` };
+  return { do: "ready" };
+}
 
 /** Names of the checks that failed in a status rollup. */
 export function failedChecks(rollup) {

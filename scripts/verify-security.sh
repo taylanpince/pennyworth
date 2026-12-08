@@ -363,11 +363,16 @@ gh_mutations="$(sed -n '/^export const GRAPHQL/,/^} as const;/p' services/github
   && pass "github-mcp: GraphQL limited to fixed documents whose only mutations add an issue to a project and set its status" || fail "github-mcp: unexpected GraphQL mutations: $gh_mutations"
 # The runner merges the PRs a task lists (D-46): its only GitHub writes are merge and update-branch (REST, checked
 # against merges.WRITES) and marking a draft ready (one fixed GraphQL mutation). Pushes and draft PRs go through publish().
+# Roles given github_writes (D-93) also approve (a review that is only ever a bare approval) and ready PRs, on the user's word.
 merge_writes="$(sed -n '/^export const WRITES/,/^\];/p' services/runner/src/merges.mjs | grep -oE 'method: "[A-Z]+", path: /[^ ]+/' | tr '\n' ' ')"
-[ "$merge_writes" = 'method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/merge$/ method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/update-branch$/ ' ] \
+[ "$merge_writes" = 'method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/merge$/ method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/update-branch$/ method: "POST", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/reviews$/ ' ] \
   && [ "$(grep -o 'mutation([^)]*) { [A-Za-z]*' services/runner/src/merges.mjs | awk '{print $NF}' | tr '\n' ' ')" = "markPullRequestReadyForReview " ] \
   && [ "$(grep -c '"-X"' services/runner/src/main.mjs)" = 1 ] && grep -q 'merges.WRITES.some(' services/runner/src/main.mjs \
-  && pass "runner: merge queue writes only merges, branch updates and ready-for-review (services/runner/src/merges.mjs)" || fail "runner: unexpected merge-queue writes: $merge_writes"
+  && grep -qF 'if (/\/reviews$/.test(path) && (fields.event !== "APPROVE" || Object.keys(fields).some((k) => !["event", "commit_id"].includes(k)))) throw' services/runner/src/main.mjs \
+  && grep -qF 'export const ROLE_WRITES = ["approve", "ready"];' services/runner/src/merges.mjs \
+  && grep -qF '  if (!ctx.githubWrites?.includes(action)) throw new UserError(' services/runner/src/main.mjs \
+  && [ "$(awk '/^async function agentPrWrite/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, action,' | cut -d: -f1)" -lt "$(awk '/^async function agentPrWrite/,/^}/' services/runner/src/main.mjs | grep -n 'mergeGithub.approve(' | cut -d: -f1)" ] \
+  && pass "runner: merge queue writes only merges, branch updates and ready-for-review; approvals only bare, by roles given them, after the check (services/runner/src/merges.mjs, D-93)" || fail "runner: unexpected merge-queue or PR writes: $merge_writes"
 # The Engineer's own tools (docs/design/conversational-engineers.md): a fixed command list on the per-run
 # loopback endpoint, every write checked against the user's words, and the check given nothing else. Draft PRs and
 # Primer documents of the agent's own work skip it (D-70): a PR counts as its own only where the runner opened it (the PR watch and the cross-model review only read that record).
@@ -402,7 +407,7 @@ grep -qF 'export const MAINTAINER_TOOLS = ["gh", "status", "push", "pr", "engine
   && pass "runner: the maintainer reads nothing private, works in its one repository (gh and fetches too), never merges, and is never the supervisor's (D-88)" \
   || fail "runner: what the maintainer can read, reach or do changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
-[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
+[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
   && grep -q 'check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command,' services/runner/src/main.mjs \
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \
@@ -410,7 +415,7 @@ tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelp
   && [ "$(grep -c 'own-pr:' services/runner/src/main.mjs)" = 4 ] && [ "$(grep -c 'state.set(`own-pr:${prUrl}`, issue.id);' services/runner/src/main.mjs)" = 1 ] \
   && [ "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "merge"' | cut -d: -f1)" -lt "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'ctx.merge = ' | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "primer"' | cut -d: -f1)" -lt "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'savePrimer(' | head -1 | cut -d: -f1)" ] \
-  && grep -q '^export function authorizePrompt({ user, action, aws = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \
+  && grep -q '^export function authorizePrompt({ user, action, aws = false, pr = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \
   && grep -q 'primerTokenFile: join(secrets, "primer_mcp_read_token")' services/runner/src/config.mjs \
   && ! grep -q primerPublishTokenFile services/runner/src/engines.mjs \
   && grep -q 'slackTokenFile: join(secrets, "slack_mcp_read_token")' services/runner/src/config.mjs \

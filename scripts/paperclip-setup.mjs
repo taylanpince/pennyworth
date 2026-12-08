@@ -266,7 +266,11 @@ function runnerAgentBody(key, a, existing) {
   const second = a.second_reviewer;
   if (second !== undefined && (!ENGINES.includes(second?.engine) || typeof second.model !== "string" || !second.model.trim())) fail(`agent ${key}: second_reviewer needs an engine (${ENGINES.join(", ")}) and a model`);
   if (second?.engine === "openrouter" && !/^openrouter\/\S+$/.test(second.model)) fail(`agent ${key}: an openrouter model is openrouter/<model>`);
-  const role = { job: roleOf(key, a) ?? "", engine, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(a.workflow ? { workflow: a.workflow } : {}), ...(second ? { second: { engine: second.engine, model: second.model.trim() } } : {}) };
+  // PR writes beyond merging, each on the user's word (D-93): approving and taking out of draft.
+  const writes = a.github_writes ?? [];
+  if (!Array.isArray(writes) || writes.some((w) => !["approve", "ready"].includes(w))) fail(`agent ${key}: github_writes takes approve and ready only`);
+  if (writes.length && a.workflow) fail(`agent ${key}: github_writes isn't for the ${a.workflow} workflow`);
+  const role = { job: roleOf(key, a) ?? "", engine, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(a.workflow ? { workflow: a.workflow } : {}), ...(second ? { second: { engine: second.engine, model: second.model.trim() } } : {}), ...(writes.length ? { githubWrites: [...new Set(writes)] } : {}) };
   return {
     name: a.name,
     role: "general",

@@ -297,6 +297,9 @@ agents:
     model: claude-opus-5-5
     dispatch: runner
     mcp_servers: []
+    # PR writes beyond merging, each checked against the user's words (D-93): approve (an approving
+    # review as the user, never on their own PRs) and ready (out of draft). Leave out for none.
+    github_writes: [approve, ready]
 
   sre:
     previous_keys: [engineer]

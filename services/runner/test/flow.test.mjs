@@ -247,7 +247,7 @@ watches:
     const engineers = [
       { id: "maintainer", name: "Maintainer", status: "idle", adapterType: "claude_local", metadata: { runnerEngine: true, setupKey: "pennyworth:maintainer", role: { workflow: "maintainer", engine: "claude" }, persona: { name: "Lucius" } } },
       { id: "cad", name: "CAD Designer", status: "idle", adapterType: "claude_local", metadata: { runnerEngine: true, setupKey: "pennyworth:cad-designer", role: { workflow: "cad", engine: "claude" }, persona: { name: "Charles" } } },
-      { id: "engineer-claude", name: "Engineer · Claude", status: "idle", adapterType: "claude_local", adapterConfig: {}, metadata: { setupKey: "pennyworth:engineer-claude", persona: { name: "Ada" } } },
+      { id: "engineer-claude", name: "Engineer · Claude", status: "idle", adapterType: "claude_local", adapterConfig: {}, metadata: { setupKey: "pennyworth:engineer-claude", role: { githubWrites: ["approve", "ready"] }, persona: { name: "Ada" } } },
       { id: "engineer-codex", name: "Engineer · Codex", status: "idle", adapterType: "codex_local", adapterConfig: {}, metadata: { setupKey: "pennyworth:engineer-codex", persona: { name: "Grace" } } },
     ];
     // The user's task is a subtask of a bigger plan (D-68): Ada sees the plan around it.
@@ -408,6 +408,36 @@ watches:
     assert.match(call.out, /feat\/second[\s\S]*Pushed 1 commit/);
     assert.ok(githubTip("feat/second"), "on GitHub");
     assert.ok(partComments().some((c) => /\| Branch \| Result \|[\s\S]*feat\/second/.test(c)), "on record on the task");
+  });
+
+  // D-93: Ada approves a colleague's PR and takes it out of draft, on the user's word only.
+  it("approves and readies a PR only once the user asks, pinned to the head it checked", async () => {
+    const writes = () => fakeLog().filter((e) => e.kind === "gh-write").map((e) => e.data);
+    const pr = "https://github.com/acme/app/pull/7";
+    step(`none\npennyworth approve ${pr}\npennyworth ready ${pr}`);
+    await turn(`Have a look at Lee's ${pr}.`);
+    const [approve, ready] = toolRuns().slice(-2);
+    assert.equal(approve.code, 1, approve.out);
+    assert.match(approve.out, /Not done: this needs Taylan's go-ahead[\s\S]*what you'd approve and ask them/);
+    assert.match(ready.out, /what you'd mark ready for review and ask them/);
+    assert.deepEqual(writes(), [], "nothing written");
+    // The check was told what approving means.
+    assert.match(fakeLog().filter((e) => e.kind === "authorize").at(-1).data, /Asking to review, look at or check a PR is not asking to approve it/);
+
+    step(`none\npennyworth approve ${pr}\npennyworth ready ${pr}`);
+    await turn("Looks good: approve it and mark it ready.");
+    const [approved, readied] = toolRuns().slice(-2);
+    assert.equal(approved.code, 0, approved.out);
+    assert.match(approved.out, /pull\/7: approved at head-7/);
+    assert.match(readied.out, /pull\/7: marked ready for review/);
+    assert.deepEqual(writes(), [["-X", "POST", "repos/acme/app/pulls/7/reviews", "-f", "event=APPROVE", "-f", "commit_id=head-7"], ["ready", "PR_7"]]);
+
+    // GitHub never lets the user approve a PR opened as them: said, not tried.
+    writeFileSync(join(dir, "gh-brief.json"), JSON.stringify({ 8: { author: { login: "Taylan" } } }));
+    step("none\npennyworth approve https://github.com/acme/app/pull/8");
+    await turn("Approve it too: https://github.com/acme/app/pull/8");
+    assert.match(toolRuns().at(-1).out, /pull\/8: not done: #8 was opened as taylan/);
+    assert.equal(writes().length, 2);
   });
 
   // D-59: the job reads AWS with the read role; a change runs through the runner, on the user's word.
