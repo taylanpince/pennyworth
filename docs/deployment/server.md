@@ -20,7 +20,7 @@ How a server install is put together (D-84). The steps to set one up are in the 
 - **Docker's published ports bypass ufw.** Every port in `compose.yaml` stays on 127.0.0.1, `BOARD_LAN_BIND` included. Devices reach the board through `tailscale serve`, which connects from the egress network's gateway (`10.231.1.1`, in `BOARD_LAN_CLIENTS`).
 - **Tailscale runs with `--accept-dns=false`.** The tailnet's resolver answered public names with addresses that timed out (2026-11-29), which breaks apt and every outside call.
 - **Clients:** laptops and phones use `https://pennyworth.<tailnet>.ts.net` as paired devices. A laptop whose DNS doesn't resolve tailnet names (Cloudflare WARP) needs that name in `/etc/hosts`.
-  - The board's loopback-only actions go through an SSH forward opened when needed. These are pairing, and a proxy's Connect, whose OAuth callbacks are `127.0.0.1:3120`.
+  - Settings' sign-ins work from a paired device: the provider's last page, a `127.0.0.1:3120` address that doesn't load, is pasted back into Settings (D-92). What's still loopback-only (pairing, Telegram's sign-in) goes through an SSH forward opened when needed.
   - So do the terminal sign-ins that listen on a port: Slack 3118, Primer 3133, and Google on `GOOGLE_AUTH_PORT`.
 - **Toolchains:** Nix is a package manager here, not the OS.
   - Node 24, restic and gh come from nixpkgs in `/nix/var/nix/profiles/pennyworth`.
