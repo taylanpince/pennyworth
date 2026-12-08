@@ -331,6 +331,25 @@ On a server, the board is already set up for your devices ([Deploying on a serve
 
 **Anywhere, over Tailscale:** run `tailscale serve --bg --https=443 http://127.0.0.1:<BOARD_LAN_PORT>`. Then add the tailnet name to `BOARD_LAN_HOSTS`, set `BOARD_LAN_URL=https://<machine>.<tailnet>.ts.net`, and add `10.231.1.1/32` to `BOARD_LAN_CLIENTS`. Tailscale's proxy connects over loopback, so requests reach the board from the egress network's gateway, not from the phone's tailnet address. Pair the phone at that URL and add it to the Home Screen from there. A home-screen app stays on the address it was added from, and `pennyworth.local` can't be reached over Tailscale, so use the tailnet URL on the phone and keep Tailscale on, at home too.
 
+### Command line (`penny`)
+
+`penny` ([`services/cli/penny.mjs`](services/cli/penny.mjs), Node 22 or later, no dependencies) reads and writes the board from a terminal, for your local agents and for you ([D-91](docs/DECISIONS.md)). Link it onto your `PATH` (`ln -s "$PWD/services/cli/penny.mjs" ~/.local/bin/penny`), then sign in to a deployment:
+
+```sh
+penny login https://pennyworth.<tailnet>.ts.net   # prints a link and a code: approve it on the board
+penny board --bucket today                        # the columns (--json for agents)
+penny show PEN-12                                 # a task, its crew and conversation
+penny new "Port the importer" -d - --bucket today < notes.md
+penny comment PEN-12 "Local build is green"       # a quiet note: nobody is woken
+penny comment PEN-12 --wake ada "The flaky test fails here too"   # starts Ada's turn on her part
+penny start|done|cancel|reopen PEN-12; penny move PEN-12 tomorrow; penny attach PEN-12 log.txt
+penny api GET /api/agents                         # any board API call
+```
+
+The link opens the board (on the laptop or a paired phone) with the code and the machine's name; **Approve** signs it in, and Settings → **Command line** lists and removes CLI sign-ins. Tokens live in `~/.config/penny/config.json` (0600); `penny login` takes several deployments (`--name`, `penny use`), and `PENNY_URL`/`PENNY_TOKEN` override the saved one.
+
+What `penny` writes is a local agent's, not yours: the board marks it, the conversation shows it as "… (via penny)", and nothing reads it as your word (no push, PR, merge, calendar invitation, memory or go-ahead follows from it). Its comments wake nobody unless `--wake` names one of the runner's roles with an open part on the task, whose turn then starts under a "local agent's note" heading. It can't assign the crew, change engines or labels, merge tasks, edit an agent's instructions or a recurring task, or change settings: do those on the board.
+
 ## Todo list
 
 ```sh
@@ -532,6 +551,7 @@ To recover: `docker compose down`, stop the runner (`systemctl --user stop penny
 - No component can send email or Slack messages, or write to Calendar, Drive or Docs. Writes to GitHub (pushes, PRs, merges, comments, issues, reviews), Jira issues (opened, edited, commented on, moved, never deleted), Primer publishing and Slack drafts happen only when you ask, and code checks an Engineer's push, PR, merge and Primer publish against your own words ([D-46](docs/DECISIONS.md)).
 - Engineer jobs read Grafana and Google Cloud with read-only OAuth scopes (Grafana and Google refuse writes themselves), and can't read either gcloud sign-in ([D-48](docs/DECISIONS.md)). They read AWS with read-only roles; an AWS change is one command the runner runs with the write role, on your word, and they can't read either AWS sign-in ([D-59](docs/DECISIONS.md)). Alfred and Engineer jobs read Cloudflare with its read scopes only, so Cloudflare refuses writes itself ([D-64](docs/DECISIONS.md)).
 - Engineer jobs hold no credentials ([D-86](docs/DECISIONS.md)), and each runs in its task's own home ([D-87](docs/DECISIONS.md)): your home folder isn't there, only its own workspace, the build caches and its own engine sessions. Nothing of yours, of Pennyworth's or of another task's is in reach, and the Docker and systemd sockets that would lead out of the sandbox are hidden too. Their `gh` and `git fetch` reach GitHub through the runner, which uses your login for reads and refuses writes in code, so the runner is the only way their work reaches GitHub.
+- `penny`, the command line ([D-91](docs/DECISIONS.md)), signs in only with a code you approve on the board, and what it writes is marked as a local agent's on the server: never your word, and never a crew assignment or a setting.
 - Source content is untrusted: every agent prompt says so, and model output is schema-validated and escaped before it reaches markdown, so it can't forge markers or headings.
 
 `scripts/verify-security.sh` checks the mechanical parts. Known gaps and trade-offs (rootful Docker, direct MCP delivery to Codex) are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
@@ -556,6 +576,7 @@ services/buildkite-mcp/         proxy to Buildkite's MCP server, read scope only
 services/board/                 task board, crew, memory and stats: server + web app
 services/runner/                host service for coding jobs, replies and review-request tasks
 services/paperclip-tasks-mcp/   stdio bridge so sandboxed agents can update Paperclip tasks
+services/cli/                   penny: the board from the command line, for local agents (D-91)
 scripts/                        bootstrap, setup, health, backup/restore, security checks, auth helpers, todo CLI
 nix/                            opt-in Home Manager watcher and mDNS modules
 fixtures/                       calendar events, transcripts and a vault note for tests and demos

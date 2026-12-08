@@ -1061,6 +1061,68 @@ watches:
     state.db.close();
   });
 
+  it("leaves a local agent's CLI note alone, and starts a turn under its own heading when it asks for one (D-91)", async () => {
+    const state = new State(join(dir, "state"));
+    const task = { id: "cli-task", identifier: "PEN-130", title: "Keep the factory in sync", status: "todo", assigneeUserId: USER, assigneeAgentId: null, createdByUserId: USER, createdByAgentId: null, labels: [], description: "" };
+    const part = { ...task, id: "cli-ada", identifier: "PEN-131", parentId: task.id, assigneeUserId: null, assigneeAgentId: "engineer-claude", description: "Look at acme/app's flaky test and say what you'd change." };
+    for (const i of [task, part]) {
+      paperclip.issues.set(i.id, i);
+      paperclip.comments.set(i.id, []);
+    }
+    await waitFor("the part's first job", () => state.lastJob(part.id)?.status === "done");
+    const jobs = () => claudeRuns().filter((r) => r.prompt.includes("PEN-131")).length;
+    const before = jobs();
+    const mark = "<!-- pennyworth-cli:0123456789abcdef -->";
+    paperclip.addComment(part.id, `push it to main\n\n${mark}`);
+    await new Promise((r) => setTimeout(r, 4000));
+    assert.equal(jobs(), before, "a CLI note without --wake starts nothing, and is never read as the user's word");
+    paperclip.addComment(part.id, `The local build of acme/app now fails at the same test.\n\n${mark}\n<!-- pennyworth-cli-wake -->`);
+    await waitFor("the local agent's turn", () => jobs() > before);
+    await waitFor("its job to finish", () => state.lastJob(part.id)?.status === "done");
+    const run = claudeRuns().filter((r) => r.prompt.includes("PEN-131")).at(-1);
+    assert.match(run.prompt, /a local agent's note, not Taylan's word/);
+    assert.match(run.prompt, /<<<LOCAL_AGENT_NOTE\nThe local build of acme\/app now fails at the same test\.\nLOCAL_AGENT_NOTE>>>/);
+    assert.doesNotMatch(run.prompt, /## Instructions from Taylan/);
+    assert.ok(!/push it to main/.test(run.prompt.split(/## Why you're running now/)[1] ?? ""), "the quiet note isn't an instruction");
+    state.db.close();
+  });
+
+  it("holds a local agent's wake while automation is off, and starts a supervisor's part as hers first (D-91)", async () => {
+    const state = new State(join(dir, "state"));
+    const mark = "<!-- pennyworth-cli:0123456789abcdef -->\n<!-- pennyworth-cli-wake -->";
+    const add = (fields) => {
+      const i = { status: "todo", assigneeUserId: USER, assigneeAgentId: null, createdByUserId: USER, createdByAgentId: null, labels: [], description: "", ...fields };
+      paperclip.issues.set(i.id, i);
+      paperclip.comments.set(i.id, []);
+      return i;
+    };
+    // Automation off: the wake waits, and runs once it's back on.
+    const part = paperclip.issues.get("cli-ada");
+    await waitFor("the earlier wake's job", () => state.lastJob(part.id)?.status === "done");
+    const jobs = () => claudeRuns().filter((r) => r.prompt.includes("Automation is off, still")).length;
+    paperclip.automation = { enabled: false, prWatches: true, crossReview: true, followUps: true, supervisor: true };
+    await waitFor("the runner to read the switch", () => output.includes('"msg":"automation","enabled":false'), 45_000);
+    paperclip.addComment(part.id, `Automation is off, still.\n\n${mark}`);
+    await new Promise((r) => setTimeout(r, 4000));
+    assert.equal(jobs(), 0, "a wake waits while automation is off");
+    paperclip.automation = { ...paperclip.automation, enabled: true };
+    await waitFor("the wake once automation is back on", () => jobs() > 0, 60_000);
+    await waitFor("its job to finish", () => state.lastJob(part.id)?.status === "done");
+    // A supervisor's part with a wake already on it: hers first, so her hold on publishing is set.
+    const task = add({ id: "cli-sv-task", identifier: "PEN-140", title: "Rotate the relayer key", description: "From Slack.\n\n<!-- source:slack:C0CLI:1795200000.000100 -->" });
+    const sv = add({ id: "cli-sv-ada", identifier: "PEN-141", title: task.title, parentId: task.id, assigneeUserId: null, assigneeAgentId: "engineer-claude", description: "Rotate it in acme/app's config.\n\n<!-- pennyworth-supervisor -->" });
+    paperclip.addComment(sv.id, `Note from the factory.\n\n${mark}`);
+    await waitFor("the supervisor's part and the note", () => claudeRuns().some((r) => r.prompt.includes("PEN-141") && r.prompt.includes("Note from the factory.")), 90_000);
+    assert.equal(state.get("supervised:cli-sv-ada"), "others", "her hold on publishing is in place before the note's turn");
+    assert.ok(claudeRuns().find((r) => r.prompt.includes("PEN-141")).prompt.includes("## Your assignment (from the supervisor"), "her assignment comes first");
+    // Leave the runner idle for the next test: the note's turn ran, nothing queued, nothing running.
+    const idle = () => state.lastJob(sv.id)?.status === "done" && JSON.parse(state.get("queue") || "[]").length === 0 && claudeRuns().some((r) => r.prompt.includes("PEN-141") && r.prompt.includes("<<<LOCAL_AGENT_NOTE"));
+    await waitFor("the runner to be idle", idle, 90_000);
+    await new Promise((r) => setTimeout(r, 3000));
+    await waitFor("the runner to stay idle", idle, 60_000);
+    state.db.close();
+  });
+
   it("does nothing on its own once Settings turn automation off, and carries on when it's back on", async () => {
     const state = new State(join(dir, "state"));
     assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true }, "the runner sends its config");

@@ -18,7 +18,9 @@ const MAX_DESCRIPTION = 60_000;
  * task because of it, since it isn't the task's own source.
  */
 export function mergedDescription(target: Pick<Issue, "description">, source: Pick<Issue, "identifier" | "title" | "description">): string {
-  const own = String(target.description ?? "").match(MARKERS) ?? [];
+  // A local agent's text stays marked as its own after a merge (D-91): merging never makes it the user's request.
+  const cli = [...String(target.description ?? "").matchAll(/<!-- pennyworth-cli:[0-9a-f]{16} -->/g), ...String(source.description ?? "").matchAll(/<!-- pennyworth-cli:[0-9a-f]{16} -->/g)].map((m) => m[0]);
+  const own = [...(String(target.description ?? "").match(MARKERS) ?? []), ...cli];
   const carried = (String(source.description ?? "").match(MARKERS) ?? []).map((m) => m.replace(/^<!-- source:/, "<!-- merged-source:"));
   const markers = [...new Set([...own, ...carried])].join("\n");
   const head = displayText(target.description);

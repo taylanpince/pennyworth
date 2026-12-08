@@ -128,7 +128,8 @@ export function roundsLeft(watch, { perDay = 5, now = Date.now() } = {}) {
  * comment from the user after it. `isUser(c)` tells the user's own comments.
  */
 export function waitingOnUser(comments, isUser) {
-  const asked = comments.findLastIndex((c) => String(c.body ?? "").includes(ASK_MARKER));
+  // Only an agent's or the runner's question counts: a CLI's comment (D-91) can't put the task on hold.
+  const asked = comments.findLastIndex((c) => String(c.body ?? "").includes(ASK_MARKER) && !/<!-- pennyworth-cli:[0-9a-f]{16} -->/.test(String(c.body ?? "")));
   return asked >= 0 && !comments.slice(asked + 1).some(isUser);
 }
 

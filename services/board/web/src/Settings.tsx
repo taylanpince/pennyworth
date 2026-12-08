@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { TelegramSignIn } from "./components";
+import { CliTokens } from "./Cli";
 import { ConnectionPanel } from "./Connections";
 import type { Automation, AutomationView, Connection, Connections, ConnectionState, SignInSession } from "./types";
 import { WhatsAppPanel } from "./WhatsApp";
@@ -77,6 +78,7 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
       </header>
       {error && <p role="alert">{error}</p>}
       <AutomationSettings />
+      <CliTokens />
       {!data && !error && <p role="status">Loading connections…</p>}
       {data && (
         <p className="settings-summary" role="status">

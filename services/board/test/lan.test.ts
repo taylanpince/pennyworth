@@ -102,9 +102,10 @@ describe("LAN listener", () => {
     expect(JSON.parse((await req(`${base}/api/session`, "GET", { host: "pennyworth.local" })).body)).toMatchObject({ mode: "lan", paired: false });
   });
 
-  it("only makes pairing links and lists devices on the laptop", async () => {
+  it("only makes pairing links on the laptop, and lists devices to no one unpaired", async () => {
     expect((await req(`${base}/api/pairing`, "POST", H, {})).status).toBe(403);
-    expect((await req(`${base}/api/devices`, "GET", { host: "pennyworth.local" })).status).toBe(403);
+    // A paired device sees the CLI tokens it may approve (D-91, test/cli.test.ts); an unpaired one nothing.
+    expect((await req(`${base}/api/devices`, "GET", { host: "pennyworth.local" })).status).toBe(401);
     const made = await req(`${localBase}/api/pairing`, "POST", { ...H, host: "localhost:3120", origin: "http://localhost:3120" }, {});
     expect(made.status).toBe(200);
     expect(JSON.parse(made.body).url).toMatch(/^http:\/\/pennyworth\.local\/#\/pair\/[A-Z2-9]{8}$/);
