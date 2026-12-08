@@ -3,7 +3,7 @@
 // whose consent adds calendar.events and calendar.events.freebusy. Every write is checked by the board
 // first (POST /internal/calendar/authorize: the comment it names must be the user's own and ask for it).
 import { createServer, type IncomingMessage } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import pino from "pino";
 import { z } from "zod";
@@ -131,10 +131,17 @@ function bearer(req: IncomingMessage, expected: string): boolean {
   return presented.length === want.length && timingSafeEqual(presented, want);
 }
 
-/** Sign-in state for Settings, at most five minutes old. */
-let status: { at: number; body: Record<string, unknown> } | undefined;
+/**
+ * Sign-in state for Settings, at most five minutes old, and fresh as soon as the sign-in file changes:
+ * a Reconnect in Settings shows here at once, not five minutes later.
+ */
+let status: { at: number; file: number; body: Record<string, unknown> } | undefined;
 async function authStatus(): Promise<Record<string, unknown>> {
-  if (status && Date.now() - status.at < 5 * 60_000) return status.body;
+  let file = 0;
+  try {
+    file = statSync(credsFile).mtimeMs;
+  } catch {}
+  if (status && status.file === file && Date.now() - status.at < 5 * 60_000) return status.body;
   const prev = status?.body;
   let body: Record<string, unknown>;
   try {
@@ -147,7 +154,7 @@ async function authStatus(): Promise<Record<string, unknown>> {
     body = { configured: true, state: missing ? "missing" : /expired/.test(msg) ? "expired" : "unknown", detail: msg.slice(0, 200) };
   }
   body.since = prev && prev.state === body.state ? prev.since : new Date().toISOString();
-  status = { at: Date.now(), body };
+  status = { at: Date.now(), file, body };
   return body;
 }
 

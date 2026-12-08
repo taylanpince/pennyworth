@@ -91,6 +91,8 @@ type Caller = { kind: "local" } | { kind: "device"; session: Session } | { kind:
 
 const REF = /^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/;
 const RECENT_MS = 48 * 3_600_000;
+/** The OAuth proxies whose sign-in can also finish by pasting the callback address into Settings (D-92). */
+const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite"] as const;
 const WORKWEEK: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 
 // The page and its assets only. Remote images are blocked too (tracking pixels in email/Slack text).
@@ -968,17 +970,24 @@ export function createApp(opts: AppOptions): Server {
         throw new HttpError(400, "Connection service or client credentials are missing");
       },
     },
+    /**
+     * A sign-in from any of the user's own devices, not just the laptop's loopback address (D-92): the provider
+     * sends the browser back to the loopback callback it's registered for, which doesn't load on a device, and
+     * the user pastes that address here. It must carry the state of the sign-in this device started.
+     */
     {
-      method: "POST", path: /^\/api\/connections\/(google|slack)\/(start|finish)$/,
+      method: "POST", path: new RegExp(`^/api/connections/(google|slack|${PASTE_SIGN_INS.join("|")})/(start|finish)$`),
       handle: async (m, body, _url, req) => {
         const provider = m[1]!, action = m[2]!;
         const key = `${sessionToken(req) || "local"}:${provider}`;
-        if ((provider === "google" && !opts.google) || (provider === "slack" && !opts.slackAuth)) throw new HttpError(400, "Connection is not configured on this server");
+        const proxy = (PASTE_SIGN_INS as readonly string[]).includes(provider) ? (provider as (typeof PASTE_SIGN_INS)[number]) : undefined;
+        if ((provider === "google" && !opts.google) || (provider === "slack" && !opts.slackAuth) || (proxy && !opts[proxy])) throw new HttpError(400, "Connection is not configured on this server");
+        const expected = proxy ? `http://127.0.0.1:3120${SIGN_INS[proxy].callback}` : provider === "google" ? "http://localhost:3120/google/callback" : "http://localhost:3118/callback";
         try {
           if (action === "start") {
             const data = parse(z.object({ account: z.string().email().max(320).optional() }).strict(), body);
             if (provider === "google" && !data.account) throw new HttpError(400, "Enter your Google email address");
-            const result = provider === "google" ? await opts.google!.start(data.account!, "http://localhost:3120/google/callback", true) : await opts.slackAuth!.call("POST", "start", {}) as { url: string };
+            const result = proxy ? await opts[proxy]!.start(expected) : provider === "google" ? await opts.google!.start(data.account!, expected, true) : await opts.slackAuth!.call("POST", "start", {}) as { url: string };
             const state = new URL(result.url).searchParams.get("state");
             if (!state) throw new Error("Missing sign-in state");
             for (const [k, v] of connectionFlows) if (v.expires < Date.now()) connectionFlows.delete(k);
@@ -987,15 +996,21 @@ export function createApp(opts: AppOptions): Server {
           }
           const { callback } = parse(z.object({ callback: z.string().url().max(4096) }).strict(), body);
           const url = new URL(callback);
-          const expected = provider === "google" ? "http://localhost:3120/google/callback" : "http://localhost:3118/callback";
           const pending = connectionFlows.get(key);
           if (url.origin + url.pathname !== expected || !pending || pending.expires < Date.now() || pending.state !== url.searchParams.get("state")) throw new HttpError(400, "This callback does not match your sign-in. Start again.");
           const code = url.searchParams.get("code");
           if (!code || code.length > 2000) throw new HttpError(400, "Access was not granted. Start sign-in again.");
           connectionFlows.delete(key);
+          if (proxy) {
+            await opts[proxy]!.finish(pending.state, code);
+            log.info(`${SIGN_INS[proxy].name} connected from Settings`);
+            return { ok: true };
+          }
           return provider === "google" ? await opts.google!.finish(pending.state, code) : await opts.slackAuth!.call("POST", "finish", { state: pending.state, code });
         } catch (err) {
           if (err instanceof HttpError) throw err;
+          if (proxy && err instanceof McpAuthFailed) throw new HttpError(400, `Couldn't connect ${SIGN_INS[proxy].name}: ${err.message}`);
+          if (proxy) throw new HttpError(502, `${SIGN_INS[proxy].name}'s sign-in didn't answer; try again shortly`);
           if (err instanceof SlackConnectionError) throw new HttpError(400, err.message);
           throw new HttpError(400, provider === "google" ? "Google sign-in failed. Check the OAuth client configuration and try again." : "Slack sign-in failed. Check SLACK_CLIENT_ID and try again.");
         }

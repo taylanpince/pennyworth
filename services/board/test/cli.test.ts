@@ -237,6 +237,8 @@ describe("the board for a CLI token (D-91)", () => {
     expect((await call("POST", `/api/issues/${task.identifier}/handover`, { from: adaPart.identifier, to: ALFRED }, { bearer: cli })).status).toBe(403);
     expect((await call("POST", `/api/issues/${task.identifier}/recurring`, { rule: {} }, { bearer: cli })).status).toBe(403);
     expect((await call("POST", "/api/automation", {}, { bearer: cli })).status).toBe(403);
+    expect((await call("POST", "/api/connections/glean/start", {}, { bearer: cli })).status).toBe(403);
+    expect((await call("POST", "/api/connections/google/finish", { url: "x" }, { bearer: cli })).status).toBe(403);
     expect((await call("GET", "/api/devices", undefined, { bearer: cli })).status).toBe(403);
     const other = store.startCliLogin("other")!;
     expect((await call("POST", `/api/cli/login/${other.code}/approve`, {}, { bearer: cli })).status).toBe(403);

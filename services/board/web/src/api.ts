@@ -94,6 +94,9 @@ export const api = {
   checkConnections: () => call<Connections>("POST", "/api/connections/check", {}),
   removeJiraAccount: (id: string) => call<{ ok: true }>("DELETE", `/api/connections/jira/accounts/${id}`),
   signIn: (provider: string) => call<{ session: SignInSession | null; runnerOnline: boolean }>("GET", `/api/connections/signin/${provider}`),
+  /** A provider's sign-in, finished by pasting the address it sends the browser back to (D-92). */
+  startPasteSignIn: (provider: string) => call<{ url: string }>("POST", `/api/connections/${provider}/start`, {}),
+  finishPasteSignIn: (provider: string, callback: string) => call<unknown>("POST", `/api/connections/${provider}/finish`, { callback }),
   startSignIn: (provider: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}`, {}),
   answerSignIn: (provider: string, text: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}/input`, { text }),
   cancelSignIn: (provider: string) => call<{ session: SignInSession | null }>("POST", `/api/connections/signin/${provider}/cancel`, {}),
