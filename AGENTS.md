@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-94) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-95) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -214,7 +214,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
   - A routine run creates a `todo` issue for the agent and wakes it.
   - `{{date}}` and `{{timestamp}}` are built-in routine variables. Other `{{vars}}` need defaults; setup adds them.
   - Use `always_enqueue` for dispatch routines (Process task replies), so runs aren't coalesced away.
-  - **Personas live in agent metadata** (`persona`, D-45), set by setup. The board and the runner read them from there; never key anything on a persona name (Paperclip names and setup keys stay the identity). A woken agent's voice is appended to its instructions by setup, so edit `persona` in the YAML, not the prompt file.
+  - **Personas live in agent metadata** (`persona`, D-45), set by setup. The board and the runner read them from there; never key anything on a persona name (Paperclip names and setup keys stay the identity). A woken agent's voice is appended to its instructions by setup, so edit `persona` in the YAML, not the prompt file. Setup also appends the user's name (the first of `self.names` in `system.yaml`), and every agent, runner jobs too, is told to call them by it, never "the user" (D-95): keep that section when you change how instructions are built.
 
 ### Google
 

@@ -35,7 +35,8 @@ export function loadConfig() {
   const cfg = parseYaml(readFileSync(file, "utf8"));
   const system = readFileSync(join(configDir, "system.yaml"), "utf8");
   const companyId = /^\s*company_id:\s*"?([0-9a-f-]{36})"?/m.exec(system)?.[1];
-  const selfName = /^\s*names:\s*\[\s*"([^"]+)"/m.exec(system)?.[1] ?? "the user";
+  // self.names in any YAML form (a block list, unquoted or single-quoted names too).
+  const selfName = String(parseYaml(system)?.self?.names?.[0] ?? "").trim() || "the user";
   if (!companyId) throw new Error("paperclip.company_id missing in config/system.yaml (run scripts/paperclip-setup.mjs)");
   const secrets = expand(env.PENNYWORTH_SECRETS_DIR ?? "~/.config/pennyworth");
   const gcpCredentials = expand(cfg.gcp?.credentials ?? join(secrets, "gcloud/application_default_credentials.json"));

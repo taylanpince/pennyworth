@@ -549,6 +549,22 @@ describe("PR writes for roles given them (D-93)", () => {
   });
 });
 
+describe("the user's name", () => {
+  const base = { workspace: "/w", repos: [{ slug: "0xPolygon/example-api", path: "/w/example-api", base: "main", writable: true }], instructions: "Look at it.", observe: { cloudflare: true, buildkite: true } };
+  const task = { identifier: "PEN-18", title: "Indexer", description: "" };
+
+  it("asks for it in everything the agent writes, on a fresh session and a resumed one", () => {
+    const rule = /Call Taylan by name, or "you" when you write to them, in everything you write[\s\S]*Never "the user"/;
+    assert.match(firstPrompt({ ...base, user: "Taylan", task, shells: ["llm"] }), rule);
+    assert.match(followUpPrompt({ ...base, user: "Taylan" }), rule);
+    assert.match(observeSection("Taylan", base.observe), /zone Taylan can see[\s\S]*CI as Taylan sees it[\s\S]*\(`user_token_organization`\)/);
+  });
+
+  it("has nothing to ask for when no name is set", () => {
+    assert.doesNotMatch(firstPrompt({ ...base, user: "the user", task, shells: ["llm"] }), /Call the user by name/);
+  });
+});
+
 describe("engine switches", () => {
   it("gives the conversation and the state of the work before the instructions", () => {
     const base = { user: "Taylan", workspace: "/w", repos: [{ slug: "0xPolygon/example-api", path: "/w/example-api", base: "main", writable: true }], mode: "implement", instructions: "Implement it." };

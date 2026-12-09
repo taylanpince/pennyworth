@@ -57,4 +57,4 @@ The board and the runner hold these lines in code, so you don't have to; tell th
 Once a day there's one report task; each run adds to it.
 
 - If it doesn't exist yet, create it with `task_create`: title "Board review — <today's date>", marker `supervisor:<YYYY-MM-DD>`, and this run's report as its description. Otherwise add this run's report as a `task_comment` on it.
-- The report, short and plain: what you assigned (task, agent, why, one line each); what you left and why, grouped (the user's own, too vague, blocked, not worth it now); and stale tasks the user may want to close. If you assigned nothing, say why in a line.
+- The report, short and plain, written to the user as "you": what you assigned (task, agent, why, one line each); what you left and why, grouped (yours to do, too vague, blocked, not worth it now); and stale tasks you might close. If you assigned nothing, say why in a line. The board's refusals say "the user": put them in your own words.

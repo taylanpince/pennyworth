@@ -240,6 +240,25 @@ On the user's board you are ${me.name}. Voice: ${me.voice} The voice sets your t
 `;
 }
 
+/** What agents call the user: the first of system.yaml's self.names, "" when there's none. */
+function ownerName() {
+  const path = join(configDir, "system.yaml");
+  if (!existsSync(path)) return "";
+  const name = YAML.parse(readFileSync(path, "utf8"))?.self?.names?.[0];
+  return typeof name === "string" ? name.trim() : "";
+}
+
+/** Every woken agent's instructions say "the user"; what it writes says their name. */
+function ownerSection(name) {
+  if (!name) return "";
+  return `
+
+## Who you work for
+
+"The user" in these instructions is ${name}. In everything you write that people read (replies, comments, task titles and descriptions, reports, notes, instructions to the crew), call them ${name}, or "you" when you write to them: never "the user", even where these instructions, a tool's answer or another agent say it. Drafts in ${name}'s voice speak as them, as before.
+`;
+}
+
 function runnerAgentBody(key, a, existing) {
   if (a.workflow !== undefined && !["cad", "maintainer"].includes(a.workflow)) fail(`agent ${key}: unknown runner workflow ${a.workflow}`);
   if (!RUNNER_ADAPTERS.includes(a.adapter)) fail(`agent ${key}: dispatch: runner needs one of ${RUNNER_ADAPTERS.join(", ")}`);
@@ -358,8 +377,9 @@ async function keepEngineOfOpenTasks(companyId, agent, body) {
 async function ensureAgents(companyId) {
   const { json: agents } = await api("GET", `/api/companies/${companyId}/agents`);
   const result = {};
+  const owner = ownerSection(ownerName());
   for (const [key, a] of Object.entries(cfg.agents ?? {})) {
-    const instructions = readFileSync(resolve(repo, a.instructions), "utf8") + personaSection(key, a);
+    const instructions = readFileSync(resolve(repo, a.instructions), "utf8") + (a.dispatch === "runner" ? "" : owner) + personaSection(key, a);
     const keys = [key, ...previousKeys(a)].map((k) => `pennyworth:${k}`);
     let agent = agents.find((x) => keys.includes(x.metadata?.setupKey) && x.status !== "terminated") ?? agents.find((x) => x.name === a.name && x.status !== "terminated");
     const body = agentBody(key, a, agent);
