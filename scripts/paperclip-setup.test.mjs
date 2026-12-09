@@ -40,3 +40,11 @@ test("github_writes gives a runner role approve and ready only (D-93)", () => {
   assert.throws(() => provision("engineer", { ...agent, github_writes: "approve" }), /approve and ready only/);
   assert.throws(() => provision("maintainer", { ...agent, workflow: "maintainer", github_writes: ["ready"] }), /isn't for the maintainer workflow/);
 });
+
+test("woken agents are told the user's name and never to write \"the user\"", () => {
+  const owner = source.slice(source.indexOf("function ownerSection("), source.indexOf("function runnerAgentBody("));
+  const section = runInNewContext(`${owner}\nownerSection`, {});
+  assert.equal(section(""), "");
+  assert.match(section("Taylan"), /"The user" in these instructions is Taylan\.[\s\S]*call them Taylan, or "you"[\s\S]*never "the user"/);
+  assert.match(source, /\+ \(a\.dispatch === "runner" \? "" : owner\) \+ personaSection\(key, a\)/);
+});

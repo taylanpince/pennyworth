@@ -54,6 +54,12 @@ describe("AWS for Engineer jobs (D-59)", () => {
     try {
       const account = { name: "test", id: "123456789012", region: "ca-central-1", read_role: "ReadOnlyAccess" };
       assert.equal(configure({}).auth, "sso");
+      assert.equal(loadConfig().selfName, "the user");
+      for (const self of ['self:\n  names: ["Taylan", "Taylan Pince"]\n', "self:\n  names:\n    - Taylan\n", "self:\n  names: ['Taylan']\n"]) {
+        writeFileSync(join(dir, "system.yaml"), `paperclip:\n  company_id: "00000000-0000-4000-8000-000000000001"\n${self}`);
+        assert.equal(loadConfig().selfName, "Taylan");
+      }
+      writeFileSync(join(dir, "system.yaml"), 'paperclip:\n  company_id: "00000000-0000-4000-8000-000000000001"\n');
       assert.equal(configure({ accounts: [account] }).accounts.length, 0);
       assert.equal(configure({ sso_start_url: "https://example.com", accounts: [account] }).accounts.length, 1);
       const iam = configure({ auth: "iam", accounts: [account] });

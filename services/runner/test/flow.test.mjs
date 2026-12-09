@@ -190,7 +190,7 @@ describe("talking to an Engineer, end to end", () => {
       chmodSync(join(bin, name), 0o755);
     }
 
-    writeFileSync(join(config, "system.yaml"), `paperclip:\n  company_id: "${COMPANY}"\nuser:\n  names: ["Taylan"]\n`);
+    writeFileSync(join(config, "system.yaml"), `paperclip:\n  company_id: "${COMPANY}"\nself:\n  names: ["Taylan"]\n`);
     writeFileSync(
       join(config, "runner.yaml"),
       `label: engineer
