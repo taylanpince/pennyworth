@@ -25,7 +25,7 @@ export function reviewTarget(issue) {
   const line = /^\s*PR:\s*<?(https?:\/\/github\.com\/\S+?)>?\s*$/im.exec(description);
   const links = prLinks(line ? line[1] : `${issue?.title ?? ""}\n${description}`);
   if (links.length !== 1 || (!line && !/\breview/i.test(issue?.title ?? ""))) return undefined;
-  const ts = /<!-- source:(?:source:)?slack:[A-Z0-9]+:(\d{9,11})(?:\.\d+)? -->/.exec(description)?.[1];
+  const ts = /<!-- source:(?:source:)?slack:(?:pin:)?[A-Z0-9]+:(\d{9,11})(?:\.\d+)? -->/.exec(description)?.[1];
   return { ...links[0], asked: ts ? new Date(Number(ts) * 1000).toISOString() : issue.createdAt };
 }
 

@@ -707,6 +707,8 @@ describe("review requests handled on GitHub", async () => {
     assert.deepEqual(reviewTarget(slackTask), { owner: "0xsequence", repo: "live-contracts", number: 127, asked: "2026-10-06T22:19:27.000Z" });
     // An explicit PR line wins, whatever the title says and whichever other links are there.
     assert.deepEqual(reviewTarget({ title: "Reply to Omar", createdAt: "2026-10-07T08:00:00.000Z", description: "PR: https://github.com/a/b/pull/9\nSee also https://github.com/a/b/pull/8" }), { owner: "a", repo: "b", number: 9, asked: "2026-10-07T08:00:00.000Z" });
+    // A pinned message's marker carries `pin:`: the ask is still the message's time, not the task's.
+    assert.equal(reviewTarget({ title: "Review Patryk's PR", createdAt: "2026-12-09T14:02:01.743Z", description: "PR: https://github.com/a/b/pull/9\n\n<!-- source:source:slack:pin:D0AC1Q5GB1N:1796821285.746619 -->" }).asked, "2026-12-09T13:01:25.000Z");
   });
 
   it("leaves other tasks alone", () => {
