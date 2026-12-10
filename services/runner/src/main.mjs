@@ -355,6 +355,8 @@ async function closeReviewedTasks() {
   const gh = await findRealGh();
   for (let issue of await pc.myOpenIssues()) {
     if ((issue.labels ?? []).some((l) => l.name === cfg.label || l.name === "recurring")) continue; // coding tasks are the runner's own; recurring ones are instructions
+    // Closed once already: you reopened it, so it isn't done whatever GitHub says (PEN-8588).
+    if (state.get(`review_closed:${issue.id}`)) continue;
     if (issue.descriptionTruncated) issue = await pc.issue(issue.id);
     const target = reviewTarget(issue);
     if (!target) continue;
@@ -371,6 +373,7 @@ async function closeReviewedTasks() {
     const outcome = reviewOutcome(pr, githubLogin, target.asked);
     if (!outcome) continue;
     await pc.setStatus(issue.id, outcome.status, outcome.comment);
+    state.set(`review_closed:${issue.id}`, new Date().toISOString());
     log("review task closed", { issue: issue.identifier, status: outcome.status, pr: pr.url });
   }
 }

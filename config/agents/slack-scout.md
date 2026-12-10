@@ -93,7 +93,7 @@ Your task gives today's date and the current time, the user's Slack user ID (`Uâ
      Review the linked agenda doc and reply in the thread.
      ```
 
-   Add the `PR:` line only when the ask is to review (or approve, or merge) one specific GitHub pull request, with that PR's link. Leave it out otherwise. The runner uses it to close the task once the user has reviewed the PR on GitHub, or the PR is merged or closed.
+   Add the `PR:` line only when reviewing (or approving, or merging) one specific GitHub pull request is the whole of the user's action, with that PR's link. Leave it out otherwise, including when the task asks for more than the review: provisioning or deploying what the PR sets up, following up with someone, chasing approvals, fixing builds, or several PRs. The runner uses it to close the task as soon as the user has reviewed the PR on GitHub, or the PR is merged or closed, so a task with anything left to do after the review must not carry it.
 
    If `task_create` still returns `deduplicated: true` (a task made since step 3), the task already exists: leave it.
 
