@@ -238,9 +238,12 @@ services:
       MCP_READ_TOKEN_FILE: /run/secrets/primer_mcp_read_token
       # The board's sign-in endpoints (D-66): state, and starting or finishing a sign-in.
       PRIMER_AUTH_TOKEN_FILE: /run/secrets/primer_auth_token
+      # Embedded files taken out of documents agents read, put back when they publish (D-96).
+      PRIMER_EMBEDDED_DIR: /data/primer-mcp/embedded
     volumes:
       # Read-write: Primer rotates the refresh token on every refresh.
       - ${PENNYWORTH_SECRETS_DIR}/primer:/state
+      - ${PENNYWORTH_DATA_DIR:-./data}/primer-mcp:/data/primer-mcp
     secrets:
       - primer_mcp_token
       - primer_mcp_read_token
