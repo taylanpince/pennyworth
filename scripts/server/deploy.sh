@@ -74,6 +74,10 @@ apply() { # from to: bring what runs here from one commit to the other
   for t in calendar_mcp_token calendar_gate_token; do
     [ -s "$secrets/$t" ] || (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$secrets/$t") || return 1
   done
+  # Data folders, new in a commit, made as the user before compose would make them as root.
+  local data
+  data="$(set -a; . ./.env; printf '%s' "${PENNYWORTH_DATA_DIR:-./data}")"
+  mkdir -p "$data/primer-mcp" || return 1
   docker compose up -d --build --quiet-pull || return 1
   if grep -qE '^(config/paperclip\.example\.yaml|config/agents/|scripts/paperclip-setup\.mjs)' <<< "$diff"; then
     node scripts/paperclip-setup.mjs < /dev/null || return 1

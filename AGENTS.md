@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-95) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-96) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -288,6 +288,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 - **Primer moved hosts on 2026-10-26** (`primer-polygon.up.railway.app` → `primer.polygon.tools`). The old host answers 308, which the MCP client won't follow, so every Primer call failed. The OAuth token survived the move: update `PRIMER_MCP_URL` in `.env` and `token_endpoint`/`resource` in `~/.config/pennyworth/primer/token.json`, then recreate primer-mcp. No new sign-in needed.
 - The new host answers an expired token with `{"error":"unauthenticated"}`; the proxy's auth-failure check must match it, or it doesn't refresh until its 30-minute reconnect.
+- **Long base64 in an agent's output stalls Paperclip (D-96).** Its run-output redaction slows down faster than the input grows on long base64 runs (27.6 s for 100 KB of one document's images): one HTML document with inline SVGs pinned its thread for 15 minutes and the board couldn't reach it. primer-mcp swaps embedded `data:` payloads for `pennyworth-embedded-<id>` on reads and puts them back on publishing (`src/embedded.ts`). Keep the publish refusal for unknown placeholders, and give any new tool that can return files the same treatment, never raw base64.
 
 ### Glean
 
