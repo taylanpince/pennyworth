@@ -8,7 +8,8 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { RunnerReportSchema, agentsView, runTasks, workingOn, type RunContext, type RunnerReport } from "./activity.js";
 import { RecurringSchema, RunStateSchema, ScheduleSchema, changeRecurring, claimDue, recurringView, scheduleMove } from "./automation.js";
-import { AddAgentSchema, AssignSubtasksSchema, BadRequest, CreateSchema, MAX_SUBTASKS, ParentSchema, SubtaskSchema, EFFORTS, ENGINE_ADAPTER, type Engine, HandOverSchema, PassSchema, RUNNER_MARKER, UpdateSchema, assignees, buildBoard, commentView, displayText, executorOf, type Executor, paperclipUpdate, replyTarget, toCard, type Assignee } from "./board.js";
+import { CLI_REFUSED_FIELDS, cliMayWrite } from "./cli.js";
+import { AddAgentSchema, AssignSubtasksSchema, BadRequest, CreateSchema, MAX_SUBTASKS, ParentSchema, SubtaskSchema, EFFORTS, ENGINE_ADAPTER, type Engine, HandOverSchema, PassSchema, RUNNER_MARKER, UpdateSchema, CLI_WAKE, cliMarker, cliText, notUsersWords, assignees, buildBoard, commentView, displayText, executorOf, type Executor, paperclipUpdate, replyTarget, toCard, type Assignee } from "./board.js";
 import { FOR_OTHERS, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, isSubtask, mentionedAgents, partsToClose, subtaskCount, summaryOf, type DeliveredFrom } from "./crew.js";
 import { inNetworks } from "./config.js";
 import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
@@ -22,8 +23,9 @@ import { TelegramAuthFailed, type TelegramAuth } from "./telegram.js";
 import { addDays, nextWorkday, type Weekday } from "./recurrence.js";
 import { readBackup } from "./backup.js";
 import { connectionsView, HostReportSchema, type HostReport } from "./connections.js";
+import { calendarRoutes, calendarStatus } from "./calendargate.js";
 import { RunnerPollSchema, SIGNIN_PROVIDERS, SignIns, type SignInProvider } from "./signins.js";
-import { BUCKETS, isBucket, localDate, type Bucket, type Store } from "./store.js";
+import { BUCKETS, isBucket, localDate, type Bucket, type Session, type Store } from "./store.js";
 import { AUTOMATION_OFF, AutomationSchema, saveAutomation, storedAutomation, type Automation } from "./autosettings.js";
 import { SUPERVISOR_MARKER, SupervisorAssignSchema, recordSupervisorAssignment, supervisorAssignments, supervisorInstructions, supervisorRefusal, supervisorView } from "./supervisor.js";
 
@@ -68,6 +70,8 @@ export interface AppOptions {
   jira?: JiraAuth;
   /** Primer sign-in state and sign-in (D-66). */
   primer?: PrimerAuth;
+  /** calendar-mcp (D-90): the token it asks the calendar check with, and where Settings reads its sign-in. */
+  calendar?: { url: string; token: string };
   /** The off-machine backup's status file (D-58); no banner without it. */
   backupStatus?: string;
 }
@@ -79,8 +83,16 @@ const sessionToken = (req: IncomingMessage) =>
     .map((c) => c.trim().split("="))
     .find(([k]) => k === SESSION_COOKIE)?.[1];
 
+/**
+ * Who is asking (D-91): the loopback listener (trusted as the user), a paired device of the user's (cookie),
+ * or a CLI token (bearer), whose writes are a local agent's and never the user's word.
+ */
+type Caller = { kind: "local" } | { kind: "device"; session: Session } | { kind: "cli"; session: Session } | { kind: "none" };
+
 const REF = /^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/;
 const RECENT_MS = 48 * 3_600_000;
+/** The OAuth proxies whose sign-in can also finish by pasting the callback address into Settings (D-92). */
+const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite"] as const;
 const WORKWEEK: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 
 // The page and its assets only. Remote images are blocked too (tracking pixels in email/Slack text).
@@ -146,6 +158,74 @@ export function createApp(opts: AppOptions): Server {
     issues.filter((i) => (i.assigneeAgentId ? ctx.assignees.some((a) => a.key === i.assigneeAgentId) : i.assigneeUserId === ctx.me));
 
   /** A task the board may change: assigned to the user, the Assistant or an Engineer. */
+  const callers = new WeakMap<IncomingMessage, Caller>();
+  /** Who sent the request (D-91). A bearer token must be a CLI token; a cookie must be a paired device's. */
+  function caller(req: IncomingMessage): Caller {
+    const known = callers.get(req);
+    if (known) return known;
+    let who: Caller;
+    if (req.headers.authorization !== undefined) {
+      const token = /^Bearer ([\w-]{20,100})$/.exec(String(req.headers.authorization))?.[1];
+      const session = token ? store.session(token) : undefined;
+      if (!session || session.kind !== "cli") throw new HttpError(401, "this token isn't valid any more: sign in again with `penny login`");
+      who = { kind: "cli", session };
+    } else if (mode === "local") who = { kind: "local" };
+    else {
+      const session = store.session(sessionToken(req));
+      who = session?.kind === "device" ? { kind: "device", session } : { kind: "none" };
+    }
+    callers.set(req, who);
+    return who;
+  }
+  /** The CLI session behind a request, when a CLI sent it. */
+  const cliOf = (req: IncomingMessage) => {
+    const who = caller(req);
+    return who.kind === "cli" ? who.session : undefined;
+  };
+  /** The user themselves: the laptop's board or a paired device, never a CLI token. */
+  function usersOwnSession(req: IncomingMessage): Caller {
+    const who = caller(req);
+    if (who.kind === "none") throw new HttpError(401, "pair");
+    if (who.kind === "cli") throw new HttpError(403, "not with a CLI token");
+    return who;
+  }
+
+  /**
+   * A comment from the CLI (D-91): marked as a local agent's, delivered to no one by @-mentions, and quiet:
+   * the runner and the Assistant leave it. `wake` names one of the runner's roles whose open part on the task
+   * gets it and starts a turn, under the runner's heading, never as the user's word. A comment on a woken
+   * agent's part (Alfred's, Ursula's) would start that agent, so it's refused.
+   */
+  async function cliComment(ctx: Awaited<ReturnType<typeof context>>, issue: Issue, cli: Session, input: { body: string; wake?: string }) {
+    const text = cliText(input.body);
+    if (!text) throw new HttpError(400, "the comment is empty");
+    const nameOf = (a: Assignee) => a.persona?.name ?? a.name;
+    if (!input.wake) {
+      const agent = issue.assigneeAgentId ? ctx.assignees.find((a) => a.key === issue.assigneeAgentId) : undefined;
+      if (issue.assigneeAgentId && agent?.kind !== "engineer") throw new HttpError(403, `a comment here would start ${agent ? nameOf(agent) : "its agent"}: write on the task itself instead`);
+      await pc.addComment(issue.id, `${text}\n\n${cliMarker(cli.id)}`);
+      log.info({ issue: issue.identifier, device: cli.device }, "CLI comment added");
+      return issueView(issue.id);
+    }
+    const wanted = input.wake.toLowerCase();
+    const roles = ctx.assignees.filter((a) => a.kind === "engineer");
+    const agent = roles.find((a) => a.key === input.wake || nameOf(a).toLowerCase() === wanted || a.name.toLowerCase() === wanted);
+    if (!agent) throw new HttpError(400, `the CLI wakes only the runner's roles: ${roles.map(nameOf).join(", ") || "none"}`);
+    const part = issue.assigneeAgentId === agent.key ? issue : (await pc.children(issue.id)).filter((k) => k.assigneeAgentId === agent.key && !closedIssue(k)).at(-1);
+    if (!part || closedIssue(part)) throw new HttpError(409, `${nameOf(agent)} has no open part on ${issue.identifier}: add them on the board first`);
+    // An Engineer sub-task an agent proposed waits for the user's go-ahead (D-24); a local agent can't give it.
+    if (part.createdByAgentId && !part.createdByUserId) throw new HttpError(409, `${part.identifier} waits for your go-ahead on the board`);
+    // The runner's own parts (a cross-model review round) and the supervisor's (D-76, whose publishing the runner holds
+    // when it starts them) take turns only when the runner starts them; nor does a part a CLI wrote.
+    if (notUsersWords(part.description)) throw new HttpError(409, `${part.identifier} isn't a part you gave ${nameOf(agent)}: write on the task instead`);
+    await pc.addComment(part.id, `${text}\n\n${cliMarker(cli.id)}\n${CLI_WAKE}`);
+    log.info({ issue: issue.identifier, part: part.identifier, agent: nameOf(agent), device: cli.device }, "CLI comment for an agent");
+    return { ...(await issueView(issue.id)), ...(part.id !== issue.id ? { movedTo: part.identifier } : {}) };
+  }
+
+  /** The CLI sessions' names, for "… (via penny)" on what they wrote. */
+  const cliNames = () => Object.fromEntries(store.devices().filter((d) => d.kind === "cli").map((d) => [d.id, d.device]));
+
   async function ownIssue(ref: string) {
     if (!REF.test(ref)) throw new HttpError(400, "bad task reference");
     const ctx = await context();
@@ -351,7 +431,7 @@ export function createApp(opts: AppOptions): Server {
           const live = m.issues.length === 1 ? busy.map.get(m.issues[0]!.identifier) : undefined;
           if (live?.said && !live.queued) return [m.agent, { text: live.said, at: live.saidAt ?? new Date().toISOString() }];
           const c = m.issues.length === 1 ? await pc.latestComment(m.issues[0]!.id).catch(() => undefined) : undefined;
-          const view = c && commentView(c, ctx.me, ctx.agents);
+          const view = c && commentView(c, ctx.me, ctx.agents, cliNames());
           return [m.agent, view && view.author.kind !== "me" ? { text: summaryOf(c.body), at: c.createdAt } : null];
         }),
       ),
@@ -369,7 +449,7 @@ export function createApp(opts: AppOptions): Server {
       scheduled: store.schedules().get(issue.id) ?? null,
       recurring: rec ? recurringView(rec, opts.timezone) : null,
       working: busy.map.get(issue.identifier) ?? null,
-      comments: comments.map((c) => commentView(c, ctx.me, ctx.agents)),
+      comments: comments.map((c) => commentView(c, ctx.me, ctx.agents, cliNames())),
       files: fileViews(files, ctx.me),
       // An agent's sub-task links back to the task it works on (D-45).
       parent: parent ? { identifier: parent.identifier, title: parent.title } : null,
@@ -530,7 +610,7 @@ export function createApp(opts: AppOptions): Server {
         const task = await userTaskOf(issue, ctx);
         if (!task) throw new HttpError(400, "only on the user's tasks and their agents' parts");
         const c = (await pc.comments(issue.id)).find((x) => x.id === comment && !x.deletedAt);
-        if (!c || c.authorType !== "user" || c.authorUserId !== ctx.me || c.body.includes(RUNNER_MARKER)) throw new HttpError(400, "pass on a comment the user wrote on this task");
+        if (!c || c.authorType !== "user" || c.authorUserId !== ctx.me || notUsersWords(c.body)) throw new HttpError(400, "pass on a comment the user wrote on this task");
         const agent = ctx.assignees.find((a) => a.kind !== "me" && (a.persona?.name.toLowerCase() === to.toLowerCase() || a.key === to));
         if (!agent) throw new HttpError(400, `no agent is called ${to}: ${ctx.assignees.flatMap((a) => (a.persona ? [a.persona.name] : [])).join(", ")}`);
         if (agent.key === issue.assigneeAgentId) throw new HttpError(400, `this is ${agent.persona?.name ?? agent.name}'s own chat`);
@@ -615,6 +695,7 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     ...mem.internal,
+    ...(opts.calendar ? calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) }) : []),
     ...statsApi.internal,
   ];
 
@@ -622,12 +703,77 @@ export function createApp(opts: AppOptions): Server {
   let failedPairings: number[] = [];
 
   // Pairing a phone (D-23): the laptop makes a one-time link, the phone spends it for a session cookie.
-  const pairing: { method: string; path: RegExp; localOnly?: boolean; open?: boolean; handle: (m: RegExpMatchArray, body: unknown, req: IncomingMessage, res: ServerResponse) => Promise<unknown> }[] = [
+  // `cli`: a CLI token may call it (D-91); every other route here refuses one.
+  const pairing: { method: string; path: RegExp; localOnly?: boolean; open?: boolean; cli?: boolean; handle: (m: RegExpMatchArray, body: unknown, req: IncomingMessage, res: ServerResponse) => Promise<unknown> }[] = [
     {
       method: "GET",
       path: /^\/api\/session$/,
       open: true,
-      handle: async (_m, _b, req) => ({ mode, paired: mode === "local" || store.checkSession(sessionToken(req)), lan: mode === "local" ? (opts.lan ? { url: opts.lan.url } : null) : undefined }),
+      cli: true,
+      handle: async (_m, _b, req) => {
+        const who = caller(req);
+        return { mode, paired: who.kind !== "none", lan: mode === "local" ? (opts.lan ? { url: opts.lan.url } : null) : undefined, ...(who.kind === "cli" ? { cli: { id: who.session.id, device: who.session.device } } : {}) };
+      },
+    },
+    // Signing a CLI in (D-91), like a TV signs in: the CLI asks, the user approves its code on the board
+    // (the laptop's, or a paired device's), and the CLI collects its token with a secret only it holds.
+    {
+      method: "POST",
+      path: /^\/api\/cli\/login$/,
+      open: true,
+      handle: async (_m, body, req) => {
+        const { device } = parse(z.object({ device: z.string().max(200).default("") }).strict(), body);
+        const login = store.startCliLogin(device);
+        if (!login) throw new HttpError(429, "too many sign-ins waiting; approve or let them expire first");
+        const base = mode === "lan" && opts.lan ? opts.lan.url : `http://${String(req.headers.host)}`;
+        log.info({ device: device.slice(0, 60) }, "CLI sign-in requested");
+        return { code: login.code, poll: login.poll, expiresAt: login.expiresAt, approveUrl: `${base}/#/cli/${login.code}`, interval: 2 };
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/api\/cli\/poll$/,
+      open: true,
+      handle: async (_m, body) => {
+        const { poll } = parse(z.object({ poll: z.string().min(20).max(100) }).strict(), body);
+        const r = store.pollCliLogin(poll);
+        if (r.state === "approved") log.info({ device: r.device }, "CLI signed in");
+        return r;
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/api\/cli\/login\/([A-Za-z0-9-]{8,12})$/,
+      handle: async (m, _b, req) => {
+        usersOwnSession(req);
+        const login = store.cliLogin(m[1]!);
+        if (!login) throw new HttpError(404, "no such sign-in: it was used, or it expired (they last 10 minutes)");
+        return login;
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/api\/cli\/login\/([A-Za-z0-9-]{8,12})\/(approve|deny)$/,
+      handle: async (m, _b, req) => {
+        usersOwnSession(req);
+        const login = store.cliLogin(m[1]!);
+        if (!login || !store.answerCliLogin(m[1]!, m[2] === "approve")) throw new HttpError(404, "no such sign-in waiting: it was answered, or it expired");
+        log.info({ device: login.device, answer: m[2] }, "CLI sign-in answered");
+        return { ok: true };
+      },
+    },
+    {
+      // `penny logout`: a CLI token removes itself.
+      method: "POST",
+      path: /^\/api\/cli\/logout$/,
+      cli: true,
+      handle: async (_m, _b, req) => {
+        const who = caller(req);
+        if (who.kind !== "cli") throw new HttpError(400, "only a CLI token signs itself out");
+        store.revokeDevice(who.session.id);
+        log.info({ device: who.session.device }, "CLI signed out");
+        return { ok: true };
+      },
     },
     {
       method: "POST",
@@ -640,12 +786,17 @@ export function createApp(opts: AppOptions): Server {
         return { url: `${opts.lan.url}/#/pair/${p.code}`, base: opts.lan.url, code: p.code, expiresAt: p.expiresAt };
       },
     },
-    { method: "GET", path: /^\/api\/devices$/, localOnly: true, handle: async () => store.devices() },
+    // Paired devices and CLI tokens: all of them on the laptop; on a paired device, the CLI tokens it may approve and remove.
+    {
+      method: "GET",
+      path: /^\/api\/devices$/,
+      handle: async (_m, _b, req) => (usersOwnSession(req).kind === "local" ? store.devices() : store.devices().filter((d) => d.kind === "cli")),
+    },
     {
       method: "DELETE",
       path: /^\/api\/devices\/([0-9a-f]{16})$/,
-      localOnly: true,
-      handle: async (m) => {
+      handle: async (m, _b, req) => {
+        if (usersOwnSession(req).kind !== "local" && store.deviceKind(m[1]!) !== "cli") throw new HttpError(403, "only from the laptop");
         if (!store.revokeDevice(m[1]!)) throw new HttpError(404, "no such device");
         log.info({ device: m[1] }, "device revoked");
         return { ok: true };
@@ -716,7 +867,7 @@ export function createApp(opts: AppOptions): Server {
   const connectionFlows = new Map<string, { state: string; expires: number }>();
   async function connectionsNow(maxAgeMs: number) {
     const ask = <T,>(p: Promise<T> | undefined) => (p ? p.then((v) => v ?? null, () => null) : Promise.resolve(undefined));
-    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite] = await Promise.all([
+    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, calendar] = await Promise.all([
       ask(opts.google?.status(maxAgeMs)),
       ask(opts.telegram?.status(maxAgeMs)),
       ask(opts.slackAuth?.call("GET", "status") as Promise<{ configured?: boolean; connected?: boolean }> | undefined),
@@ -728,13 +879,14 @@ export function createApp(opts: AppOptions): Server {
       ask(opts.jira?.status(maxAgeMs)),
       ask(opts.primer?.status(maxAgeMs)),
       ask(opts.buildkite?.status(maxAgeMs)),
+      ask(opts.calendar ? calendarStatus(opts.calendar.url, opts.calendar.token) : undefined),
     ]);
     const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite }).filter(([, v]) => v !== undefined));
     // After a board restart there's no report from the laptop yet: ask for one (the runner answers within 30 seconds).
     if (!shared.host) shared.checkHost = true;
     return {
       hiddenBanners: store.hiddenBanners(),
-      connections: connectionsView({ google, googleEnabled: Boolean(opts.google), telegram, telegramEnabled: Boolean(opts.telegram), slack, slackEnabled: Boolean(opts.slackAuth), whatsapp, whatsappEnabled: Boolean(opts.whatsapp), proxies, host: shared.host }),
+      connections: connectionsView({ google, googleEnabled: Boolean(opts.google), telegram, telegramEnabled: Boolean(opts.telegram), slack, slackEnabled: Boolean(opts.slackAuth), whatsapp, whatsappEnabled: Boolean(opts.whatsapp), calendar, calendarEnabled: Boolean(opts.calendar), proxies, host: shared.host }),
       checking: Boolean(shared.checkHost),
       runnerSeenAt: shared.runner?.at ?? null,
     };
@@ -818,17 +970,24 @@ export function createApp(opts: AppOptions): Server {
         throw new HttpError(400, "Connection service or client credentials are missing");
       },
     },
+    /**
+     * A sign-in from any of the user's own devices, not just the laptop's loopback address (D-92): the provider
+     * sends the browser back to the loopback callback it's registered for, which doesn't load on a device, and
+     * the user pastes that address here. It must carry the state of the sign-in this device started.
+     */
     {
-      method: "POST", path: /^\/api\/connections\/(google|slack)\/(start|finish)$/,
+      method: "POST", path: new RegExp(`^/api/connections/(google|slack|${PASTE_SIGN_INS.join("|")})/(start|finish)$`),
       handle: async (m, body, _url, req) => {
         const provider = m[1]!, action = m[2]!;
         const key = `${sessionToken(req) || "local"}:${provider}`;
-        if ((provider === "google" && !opts.google) || (provider === "slack" && !opts.slackAuth)) throw new HttpError(400, "Connection is not configured on this server");
+        const proxy = (PASTE_SIGN_INS as readonly string[]).includes(provider) ? (provider as (typeof PASTE_SIGN_INS)[number]) : undefined;
+        if ((provider === "google" && !opts.google) || (provider === "slack" && !opts.slackAuth) || (proxy && !opts[proxy])) throw new HttpError(400, "Connection is not configured on this server");
+        const expected = proxy ? `http://127.0.0.1:3120${SIGN_INS[proxy].callback}` : provider === "google" ? "http://localhost:3120/google/callback" : "http://localhost:3118/callback";
         try {
           if (action === "start") {
             const data = parse(z.object({ account: z.string().email().max(320).optional() }).strict(), body);
             if (provider === "google" && !data.account) throw new HttpError(400, "Enter your Google email address");
-            const result = provider === "google" ? await opts.google!.start(data.account!, "http://localhost:3120/google/callback", true) : await opts.slackAuth!.call("POST", "start", {}) as { url: string };
+            const result = proxy ? await opts[proxy]!.start(expected) : provider === "google" ? await opts.google!.start(data.account!, expected, true) : await opts.slackAuth!.call("POST", "start", {}) as { url: string };
             const state = new URL(result.url).searchParams.get("state");
             if (!state) throw new Error("Missing sign-in state");
             for (const [k, v] of connectionFlows) if (v.expires < Date.now()) connectionFlows.delete(k);
@@ -837,15 +996,21 @@ export function createApp(opts: AppOptions): Server {
           }
           const { callback } = parse(z.object({ callback: z.string().url().max(4096) }).strict(), body);
           const url = new URL(callback);
-          const expected = provider === "google" ? "http://localhost:3120/google/callback" : "http://localhost:3118/callback";
           const pending = connectionFlows.get(key);
           if (url.origin + url.pathname !== expected || !pending || pending.expires < Date.now() || pending.state !== url.searchParams.get("state")) throw new HttpError(400, "This callback does not match your sign-in. Start again.");
           const code = url.searchParams.get("code");
           if (!code || code.length > 2000) throw new HttpError(400, "Access was not granted. Start sign-in again.");
           connectionFlows.delete(key);
+          if (proxy) {
+            await opts[proxy]!.finish(pending.state, code);
+            log.info(`${SIGN_INS[proxy].name} connected from Settings`);
+            return { ok: true };
+          }
           return provider === "google" ? await opts.google!.finish(pending.state, code) : await opts.slackAuth!.call("POST", "finish", { state: pending.state, code });
         } catch (err) {
           if (err instanceof HttpError) throw err;
+          if (proxy && err instanceof McpAuthFailed) throw new HttpError(400, `Couldn't connect ${SIGN_INS[proxy].name}: ${err.message}`);
+          if (proxy) throw new HttpError(502, `${SIGN_INS[proxy].name}'s sign-in didn't answer; try again shortly`);
           if (err instanceof SlackConnectionError) throw new HttpError(400, err.message);
           throw new HttpError(400, provider === "google" ? "Google sign-in failed. Check the OAuth client configuration and try again." : "Slack sign-in failed. Check SLACK_CLIENT_ID and try again.");
         }
@@ -880,11 +1045,23 @@ export function createApp(opts: AppOptions): Server {
     {
       method: "PATCH",
       path: /^\/api\/issues\/([^/]+)$/,
-      handle: async (m, body) => {
+      handle: async (m, body, _url, req) => {
         const { ctx, issue, assigned } = await ownIssue(decodeURIComponent(m[1]!));
         if (!assigned) throw new HttpError(403, "this task isn't yours or an assistant's");
         const update = parse(UpdateSchema, body);
+        const cli = cliOf(req);
+        if (cli) {
+          // Who works on a task, and on what, is the user's call (D-91); so are a recurring task's instructions.
+          const refused = CLI_REFUSED_FIELDS.filter((k) => (update as Record<string, unknown>)[k] !== undefined);
+          if (refused.length) throw new HttpError(403, `the CLI can't change ${refused.join(", ")}: assigning stays with you, on the board`);
+          if (update.description !== undefined && store.recurring(issue.id)) throw new HttpError(403, "a recurring task's description is its instructions: edit it on the board");
+          if ((update.description !== undefined || update.title !== undefined) && issue.assigneeAgentId) throw new HttpError(403, "an agent's part holds its instructions: edit it on the board");
+          if (update.title !== undefined) update.title = cliText(update.title) || issue.title;
+          if (update.description !== undefined) update.description = cliText(update.description);
+        }
         const patch = paperclipUpdate(issue, update, ctx);
+        // A description the CLI wrote is a local agent's, never the user's request (D-91).
+        if (cli && typeof patch.description === "string") patch.description = `${patch.description}\n\n${cliMarker(cli.id)}`;
         if (Object.keys(patch).length) await pc.updateIssue(issue.id, patch);
         log.info({ issue: issue.identifier, fields: Object.keys(patch) }, "task updated");
         // Done or cancelled closes the crew's open parts too, except one an agent is busy with (D-45).
@@ -908,9 +1085,11 @@ export function createApp(opts: AppOptions): Server {
     {
       method: "POST",
       path: /^\/api\/issues\/([^/]+)\/comments$/,
-      handle: async (m, body) => {
+      handle: async (m, body, _url, req) => {
         const { ctx, issue, assigned } = await ownIssue(decodeURIComponent(m[1]!));
         if (!assigned) throw new HttpError(403, "this task isn't yours or an assistant's");
+        const cli = cliOf(req);
+        if (cli) return cliComment(ctx, issue, cli, parse(z.object({ body: z.string().trim().min(1).max(30_000), wake: z.string().trim().min(1).max(64).optional() }).strict(), body));
         const { body: text } = parse(z.object({ body: z.string().trim().min(1).max(30_000) }).strict(), body);
         // @-mentions (D-54): the agents named, other than the one this chat is with, get the message on their part.
         const task = await userTaskOf(issue, ctx);
@@ -948,14 +1127,15 @@ export function createApp(opts: AppOptions): Server {
       // A subtask of one of your tasks (D-68): yours, folded into the task; agents join it as they join any task.
       method: "POST",
       path: /^\/api\/issues\/([^/]+)\/subtasks$/,
-      handle: async (m, body) => {
+      handle: async (m, body, _url, req) => {
         const { ctx, issue } = await ownIssue(decodeURIComponent(m[1]!));
         await subtaskParent(ctx, issue);
         const input = parse(SubtaskSchema, body);
         const todo = ctx.labels.find((l) => l.name === "todo");
+        const cli = cliOf(req);
         const sub = await pc.createIssue({
-          title: input.title,
-          description: displayText(input.description),
+          title: cli ? cliText(input.title) || "Untitled" : input.title,
+          description: cli ? `${cliText(input.description)}\n\n${cliMarker(cli.id)}` : displayText(input.description),
           status: "todo",
           priority: issue.priority,
           parentId: issue.id,
@@ -1030,7 +1210,7 @@ export function createApp(opts: AppOptions): Server {
         const part = await pc.issue(from);
         if (part.parentId !== issue.id) throw new HttpError(400, "that isn't part of this task");
         // Only the user's own words travel as instructions: an agent's proposal needs approving first.
-        if (!part.createdByUserId || part.createdByAgentId) throw new HttpError(400, "these instructions came from an agent, not from you: add the agent with your own instead");
+        if (!part.createdByUserId || part.createdByAgentId || notUsersWords(part.description)) throw new HttpError(400, "these instructions came from an agent, not from you: add the agent with your own instead");
         const fromAgent = ctx.assignees.find((a) => a.key === part.assigneeAgentId);
         const agent = ctx.assignees.find((a) => a.key === to && a.kind !== "me");
         if (!agent || !fromAgent || agent.key === fromAgent.key) throw new HttpError(400, "pick another agent");
@@ -1088,13 +1268,15 @@ export function createApp(opts: AppOptions): Server {
     {
       method: "POST",
       path: /^\/api\/issues$/,
-      handle: async (_m, body) => {
+      handle: async (_m, body, _url, req) => {
         const input = parse(CreateSchema, body);
         const ctx = await context();
         const todo = ctx.labels.find((l) => l.name === "todo");
+        const cli = cliOf(req);
         const issue = await pc.createIssue({
-          title: input.title,
-          description: input.description,
+          title: cli ? cliText(input.title) || "Untitled" : input.title,
+          // A task a CLI made carries its mark (D-91): its description is a local agent's, not the user's request.
+          description: cli ? `${cliText(input.description)}\n\n${cliMarker(cli.id)}` : input.description,
           status: "todo",
           priority: "medium",
           assigneeUserId: ctx.me,
@@ -1170,13 +1352,17 @@ export function createApp(opts: AppOptions): Server {
 
   async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL) {
     const path = url.pathname;
+    const who = caller(req);
     const p = pairing.find((r) => r.method === req.method && r.path.test(path));
     if (p) {
-      if (p.localOnly && mode !== "local") throw new HttpError(403, "only from the laptop");
+      if (who.kind === "cli" && !p.cli && !p.open) throw new HttpError(403, "not with a CLI token");
+      if (p.localOnly && (mode !== "local" || who.kind === "cli")) throw new HttpError(403, "only from the laptop");
       const body = req.method === "GET" || req.method === "DELETE" ? undefined : await readJson(req);
       return send(res, 200, JSON.stringify(await p.handle(path.match(p.path)!, body, req, res)), "application/json");
     }
-    if (mode === "lan" && !store.checkSession(sessionToken(req))) throw new HttpError(401, "pair");
+    if (who.kind === "none") throw new HttpError(401, "pair");
+    // A CLI token reads everything and writes only the board's own state and the user's tasks (D-91).
+    if (who.kind === "cli" && !cliMayWrite(String(req.method), path)) throw new HttpError(403, "the CLI can't do this: it stays with you, on the board");
     const file = req.method === "GET" ? /^\/api\/issues\/([^/]+)\/files\/([0-9a-f-]{36})$/.exec(path) : null;
     if (file) return download(res, decodeURIComponent(file[1]!), file[2]!);
     const route = routes.find((r) => r.method === req.method && r.path.test(path));
@@ -1293,7 +1479,10 @@ export function createApp(opts: AppOptions): Server {
     }
     if (mode === "internal") {
       try {
-        if (!opts.internalToken || !bearerMatches(req.headers.authorization, opts.internalToken)) throw new HttpError(401, "unauthorized");
+        // calendar-mcp's token opens its check and nothing else (D-90).
+        const calendarOnly = Boolean(opts.calendar) && bearerMatches(req.headers.authorization, opts.calendar!.token);
+        if (calendarOnly && !/^\/internal\/calendar\/(authorize|refund)$/.test(url.pathname)) throw new HttpError(401, "unauthorized");
+        if (!calendarOnly && (!opts.internalToken || !bearerMatches(req.headers.authorization, opts.internalToken))) throw new HttpError(401, "unauthorized");
         if (!String(req.headers.host ?? "") || !opts.allowedHosts.includes(String(req.headers.host).toLowerCase())) throw new HttpError(403, "unknown host");
         await handleInternal(req, res, url);
       } catch (err) {

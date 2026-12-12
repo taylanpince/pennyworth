@@ -13,6 +13,7 @@ services/runner/src/aws.mjs
 services/runner/src/gcp.mjs
 services/runner/src/watches.mjs
 services/runner/src/crossreview.mjs
+services/runner/src/merges.mjs      # the runner's GitHub writes: merges, approvals, ready (D-46, D-93)
 services/runner/bin/*
 
 # What each proxy lets through
@@ -20,6 +21,11 @@ services/*/src/policy.ts
 services/telegram-mcp/src/guard.ts
 services/github-mcp/src/github.ts
 services/paperclip-tasks-mcp/*
+services/google-workspace-mcp/src/calendar-assistant.ts   # the Assistant's calendar writes (D-90)
+services/google-workspace-mcp/src/calendar-main.ts
+services/google-workspace-mcp/src/calendar-writer.ts
+services/board/src/calendargate.ts                         # the check on them: only the user's comment
+services/board/src/cli.ts                                  # what a CLI token (a local agent) may write (D-91)
 
 # Memory and the supervisor: only the user's word, limits in code
 services/board/src/memoryapi.ts

@@ -1,0 +1,16 @@
+{
+  "name": "pennyworth-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "penny: Pennyworth's board from the command line (D-91).",
+  "bin": {
+    "penny": "./penny.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

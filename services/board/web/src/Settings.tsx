@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { TelegramSignIn } from "./components";
+import { CliTokens } from "./Cli";
 import { ConnectionPanel } from "./Connections";
 import type { Automation, AutomationView, Connection, Connections, ConnectionState, SignInSession } from "./types";
 import { WhatsAppPanel } from "./WhatsApp";
@@ -77,6 +78,7 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
       </header>
       {error && <p role="alert">{error}</p>}
       <AutomationSettings />
+      <CliTokens />
       {!data && !error && <p role="status">Loading connections…</p>}
       {data && (
         <p className="settings-summary" role="status">
@@ -103,7 +105,7 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
       {data && (
         <>
           <h2 className="conn-group">Signed in on the board</h2>
-          <p className="conn-group-note">Connect and reconnect these here. Most sign-ins come back to the board on this laptop, so start them there.</p>
+          <p className="conn-group-note">Connect and reconnect these here, from any of your devices.</p>
           <div className="conn-list">
             {list
               .filter((c) => c.group === "board")
@@ -153,7 +155,10 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
         {a.multiple && c.accounts.length ? "Add account" : verb}
       </a>
     ) : (
-      <span className="conn-note">Connect from the laptop</span>
+      // Away from the laptop's loopback address, the sign-in finishes by pasting its last address (D-92).
+      <button className={`btn${!open && (c.state === "attention" || c.state === "off") ? " primary" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "Close" : a.multiple && c.accounts.length ? "Add account" : verb}
+      </button>
     );
   } else {
     const label = a.kind === "signin" ? verb : a.kind === "panel" ? (c.state === "ok" ? (c.id === "google" ? "Manage" : verb) : verb) : a.kind === "setup" || c.state === "unset" ? "How to set up" : c.state === "ok" || c.state === "attention" ? "How to reconnect" : "How to connect";
@@ -227,12 +232,81 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
             ) : (
               <p className="conn-note">Sign in from the board on your laptop.</p>
             ))}
+          {a.kind === "connect" && !canConnect && <PasteSignIn provider={c.id} name={c.name} onDone={() => (setOpen(false), onChange())} />}
           {a.kind === "signin" && <SignInFlow provider={a.provider} name={c.name} command={a.command} note={a.note} onDone={onChange} onClose={() => setOpen(false)} />}
           {a.kind === "command" && <Command command={a.command} note={a.note} />}
           {a.kind === "setup" && <p className="conn-note">{a.note}</p>}
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Sign in from any of your devices (D-92): the provider's page opens in a new tab and, once you approve, sends
+ * that tab to the board's loopback address, which doesn't load here. Its address carries the sign-in, so you paste it back.
+ */
+function PasteSignIn({ provider, name, onDone }: { provider: string; name: string; onDone: () => void }) {
+  const [url, setUrl] = useState("");
+  const [callback, setCallback] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api.startPasteSignIn(provider);
+      setUrl(r.url);
+      setCallback("");
+      window.open(r.url, "_blank", "noopener");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function finish(e: React.FormEvent) {
+    e.preventDefault();
+    if (!callback.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.finishPasteSignIn(provider, callback.trim());
+      onDone();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="signin">
+      {!url ? (
+        <>
+          <p className="conn-note">{name}'s sign-in opens in a new tab. When you've approved it, that tab ends on a 127.0.0.1 page that doesn't load: copy its whole address and paste it here.</p>
+          <button className="btn primary" disabled={busy} onClick={() => void start()}>
+            {busy ? "Starting…" : `Sign in to ${name}`}
+          </button>
+        </>
+      ) : (
+        <form onSubmit={(e) => void finish(e)}>
+          <p className="conn-note">
+            Approve access in the tab that opened (or <a href={url} target="_blank" rel="noreferrer">open it again</a>). Then copy the address of the page it ends on, starting http://127.0.0.1:3120, and paste it below within ten minutes.
+          </p>
+          <label className="connection-field">
+            Address of the last page
+            <input type="text" value={callback} onChange={(e) => setCallback(e.target.value)} autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:3120/…?code=…&state=…" />
+          </label>
+          <button className="btn primary" type="submit" disabled={busy || !callback.trim()}>
+            {busy ? "Connecting…" : "Finish"}
+          </button>{" "}
+          <button className="btn" type="button" disabled={busy} onClick={() => void start()}>
+            Start again
+          </button>
+        </form>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </div>
   );
 }
 

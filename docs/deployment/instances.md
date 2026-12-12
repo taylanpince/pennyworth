@@ -42,7 +42,9 @@ The helper requests `calendar.events` and email identity. On a headless host, fo
 
 Add the optional Compose file, build the Google image and start `calendar-write-mcp`. Its MCP endpoint is `http://calendar-write-mcp:8090/mcp`. Mount/export its token to Paperclip and grant `family_calendar_create_event` only to the chosen assistant, never unattended message scouts. The tool creates on the configured calendar only; it cannot invite guests, modify or delete events, choose another calendar, or use arbitrary URLs. A stable `request_id` makes retries return the same event and rejects reuse with different content. Real writes remain unverified until consent and the calendar ID are supplied.
 
-Google's scope covers more than one calendar; the fixed-calendar restriction is enforced by this connector, not by the OAuth grant. Calendar creation is distinct from booking a restaurant or appointment with a provider.
+Google's scope covers more than one calendar; the fixed-calendar restriction is enforced by this connector, not by the OAuth grant.
+
+For the Assistant writing your own (work) calendar, with guests, changes to its own events and every write checked against your comment, Reconnect the primary Google account in Settings instead: `calendar-mcp` is part of the main stack (D-90). Calendar creation is distinct from booking a restaurant or appointment with a provider.
 
 ## Slack
 

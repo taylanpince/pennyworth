@@ -6,6 +6,33 @@ import type { Agent, Comment, Issue, Label } from "./paperclip.js";
 import { BUCKETS, type Bucket, type Placement } from "./store.js";
 
 export const RUNNER_MARKER = "<!-- pennyworth-runner -->";
+
+/**
+ * What a CLI token wrote (D-91): a local agent's words, never the user's. The board adds it on the server
+ * to every comment, description and title note a CLI token writes; the CLI can't leave it out, and hidden
+ * text the CLI sends is stripped first, so it can't forge another marker either.
+ */
+export const cliMarker = (sessionId: string) => `<!-- pennyworth-cli:${sessionId} -->`;
+const CLI_MARK = /<!-- pennyworth-cli:([0-9a-f]{16}) -->/;
+/** The CLI session that wrote this text, when a CLI did. */
+export const cliAuthor = (text: string | null | undefined) => CLI_MARK.exec(String(text ?? ""))?.[1];
+/**
+ * Text a CLI sends, made plain: hidden comments stripped until none are left, then any `<!--` or `-->` that
+ * remains removed, so nested pieces can't reassemble into a marker (`<!<!-- -->-- pennyworth-runner -->`),
+ * and control characters dropped. The board's own one-pass `displayText` is not enough for an untrusted writer.
+ */
+export function cliText(text: string | null | undefined): string {
+  let t = String(text ?? "");
+  for (let prev = ""; prev !== t; ) [prev, t] = [t, t.replace(/<!--[\s\S]*?-->/g, "")];
+  return t.replace(/<!--|-->/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+}
+/** A comment for the crew's runner roles to act on (`penny comment --wake`), still not the user's word. */
+export const CLI_WAKE = "<!-- pennyworth-cli-wake -->";
+/** Text Pennyworth wrote rather than the user: the runner's, the supervisor's or a CLI's (D-91). */
+export const notUsersWords = (text: string | null | undefined) => {
+  const t = String(text ?? "");
+  return t.includes(RUNNER_MARKER) || t.includes("<!-- pennyworth-supervisor -->") || CLI_MARK.test(t);
+};
 export const BRIEF_LABEL = "daily-brief";
 
 export type Engine = "codex" | "claude" | "openrouter";
@@ -320,7 +347,7 @@ export function keepMarkers(original: string | null | undefined, edited: string)
 export interface CommentView {
   id: string;
   body: string;
-  author: { kind: "me" | "runner" | "agent" | "user"; name: string };
+  author: { kind: "me" | "runner" | "agent" | "user" | "cli"; name: string };
   createdAt: string;
   /** A question for the user (`pennyworth ask`, docs/design/automation.md): its options become buttons. */
   ask?: { options: string[]; recommended: number };
@@ -340,10 +367,14 @@ export function askOf(body: string): CommentView["ask"] {
   }
 }
 
-export function commentView(c: Comment, me: string, agents: Agent[]): CommentView {
+export function commentView(c: Comment, me: string, agents: Agent[], cliNames: Record<string, string> = {}): CommentView {
+  // A CLI's mark wins over anything else in the text: its comment is never shown as the runner's (or its questions as buttons).
+  const cli = c.authorType === "agent" ? undefined : cliAuthor(c.body);
   const author: CommentView["author"] =
     c.authorType === "agent"
       ? { kind: "agent", name: agents.find((a) => a.id === c.authorAgentId)?.name ?? "Agent" }
+      : cli
+        ? { kind: "cli", name: `${cliNames[cli] ?? "A local agent"} (via penny)` }
       : c.body.includes(RUNNER_MARKER)
         ? { kind: "runner", name: "Runner" }
         : c.authorUserId && c.authorUserId !== me

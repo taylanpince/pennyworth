@@ -33,6 +33,7 @@ host (Linux, systemd user services)
     ├── paperclip              127.0.0.1:3100 only; Codex agents (read-only sandbox, no shell)
     ├── ops-mcp                no Internet route; SQLite state; the only Obsidian writer; reference docs (read-only)
     ├── google-workspace-mcp   Calendar, Drive, Docs, Gmail: read-only scopes, GET requests only
+    ├── calendar-mcp           optional: events on your calendar when you ask Alfred, checked against your comment
     ├── slack-mcp              proxy to Slack's official MCP server: reads, plus drafts you send yourself
     ├── telegram-mcp           your own Telegram session, reads only; new messages arrive live
     ├── primer-mcp             proxy to your organization's Primer: read documents, publish when you ask
@@ -252,7 +253,7 @@ Then drop a transcript into your transcripts folder, or have a Meet call that pr
 | Slack Scout | every 30 min in work hours | Slack read/search; Paperclip task search/create/update/close |
 | Telegram Scout | every 30 min in work hours | Telegram read (your chats) and mention candidates; Paperclip task search/create/update/close |
 | Inbox Agent | every 30 min in work hours: one task per Gmail thread labelled `pennyworth` (archived or not), closed when the label is removed | Gmail read/search; Paperclip task search/create/update/close |
-| Assistant (Alfred) | when assigned, and on your task replies | Slack/Telegram/Docs/Drive/Calendar read; Glean search; reference docs; Primer read + publish when asked; GitHub issues/PRs read + comment and open issues when asked; Jira and Confluence read + Jira issues opened, edited, commented on and moved when asked; ClickHouse SELECT queries; Cloudflare read; notes read + meeting-note corrections; your writing voice guide, with lessons added when you ask; cached web search; Paperclip tasks |
+| Assistant (Alfred) | when assigned, and on your task replies | Slack/Telegram/Docs/Drive/Calendar read; Glean search; reference docs; Primer read + publish when asked; GitHub issues/PRs read + comment and open issues when asked; Jira and Confluence read + Jira issues opened, edited, commented on and moved when asked; calendar events and invitations when asked (optional, D-90); ClickHouse SELECT queries; Cloudflare read; notes read + meeting-note corrections; your writing voice guide, with lessons added when you ask; cached web search; Paperclip tasks |
 | Writer (Ursula) | drafts, Slack drafts, Primer documents and agendas | Alfred's reading tools; Slack drafts and Primer publishing only |
 | Engineer (Ada), Reviewer (Linus), Security (Whit), SRE (Grace) | never woken: roles the runner works as, on the engine you pick | none (the runner does the work) |
 | Maintainer (Lucius) | never woken: the runner's role for changes to Pennyworth itself, as PRs in `maintainer.repo` (config/runner.yaml) | none, and no private reads (D-88) |
@@ -329,6 +330,25 @@ On a server, the board is already set up for your devices ([Deploying on a serve
 **On your phone, at home:** set `BOARD_LAN_CLIENTS` to your home subnet (e.g. `192.168.1.0/24`), `BOARD_LAN_BIND=0.0.0.0` and `BOARD_LAN_PORT=80` in `.env`, then `docker compose up -d board`. Click **Phone** on the laptop's board and enter the code shown at http://pennyworth.local on the phone (or scan the QR code). Only paired devices get in; remove them in the same panel. The name is published over mDNS by [`nix/board-mdns.nix`](nix/board-mdns.nix) while you're on the home Wi-Fi. It's plain HTTP, so only enable it on networks you trust. Some VPN firewalls block LAN traffic while connected.
 
 **Anywhere, over Tailscale:** run `tailscale serve --bg --https=443 http://127.0.0.1:<BOARD_LAN_PORT>`. Then add the tailnet name to `BOARD_LAN_HOSTS`, set `BOARD_LAN_URL=https://<machine>.<tailnet>.ts.net`, and add `10.231.1.1/32` to `BOARD_LAN_CLIENTS`. Tailscale's proxy connects over loopback, so requests reach the board from the egress network's gateway, not from the phone's tailnet address. Pair the phone at that URL and add it to the Home Screen from there. A home-screen app stays on the address it was added from, and `pennyworth.local` can't be reached over Tailscale, so use the tailnet URL on the phone and keep Tailscale on, at home too.
+
+### Command line (`penny`)
+
+`penny` ([`services/cli/penny.mjs`](services/cli/penny.mjs), Node 22 or later, no dependencies) reads and writes the board from a terminal, for your local agents and for you ([D-91](docs/DECISIONS.md)). Link it onto your `PATH` (`ln -s "$PWD/services/cli/penny.mjs" ~/.local/bin/penny`), then sign in to a deployment:
+
+```sh
+penny login https://pennyworth.<tailnet>.ts.net   # prints a link and a code: approve it on the board
+penny board --bucket today                        # the columns (--json for agents)
+penny show PEN-12                                 # a task, its crew and conversation
+penny new "Port the importer" -d - --bucket today < notes.md
+penny comment PEN-12 "Local build is green"       # a quiet note: nobody is woken
+penny comment PEN-12 --wake ada "The flaky test fails here too"   # starts Ada's turn on her part
+penny start|done|cancel|reopen PEN-12; penny move PEN-12 tomorrow; penny attach PEN-12 log.txt
+penny api GET /api/agents                         # any board API call
+```
+
+The link opens the board (on the laptop or a paired phone) with the code and the machine's name; **Approve** signs it in, and Settings → **Command line** lists and removes CLI sign-ins. Tokens live in `~/.config/penny/config.json` (0600); `penny login` takes several deployments (`--name`, `penny use`), and `PENNY_URL`/`PENNY_TOKEN` override the saved one.
+
+What `penny` writes is a local agent's, not yours: the board marks it, the conversation shows it as "… (via penny)", and nothing reads it as your word (no push, PR, merge, calendar invitation, memory or go-ahead follows from it). Its comments wake nobody unless `--wake` names one of the runner's roles with an open part on the task, whose turn then starts under a "local agent's note" heading. It can't assign the crew, change engines or labels, merge tasks, edit an agent's instructions or a recurring task, or change settings: do those on the board.
 
 ## Todo list
 
@@ -531,6 +551,7 @@ To recover: `docker compose down`, stop the runner (`systemctl --user stop penny
 - No component can send email or Slack messages, or write to Calendar, Drive or Docs. Writes to GitHub (pushes, PRs, merges, comments, issues, reviews), Jira issues (opened, edited, commented on, moved, never deleted), Primer publishing and Slack drafts happen only when you ask, and code checks an Engineer's push, PR, merge and Primer publish against your own words ([D-46](docs/DECISIONS.md)).
 - Engineer jobs read Grafana and Google Cloud with read-only OAuth scopes (Grafana and Google refuse writes themselves), and can't read either gcloud sign-in ([D-48](docs/DECISIONS.md)). They read AWS with read-only roles; an AWS change is one command the runner runs with the write role, on your word, and they can't read either AWS sign-in ([D-59](docs/DECISIONS.md)). Alfred and Engineer jobs read Cloudflare with its read scopes only, so Cloudflare refuses writes itself ([D-64](docs/DECISIONS.md)).
 - Engineer jobs hold no credentials ([D-86](docs/DECISIONS.md)), and each runs in its task's own home ([D-87](docs/DECISIONS.md)): your home folder isn't there, only its own workspace, the build caches and its own engine sessions. Nothing of yours, of Pennyworth's or of another task's is in reach, and the Docker and systemd sockets that would lead out of the sandbox are hidden too. Their `gh` and `git fetch` reach GitHub through the runner, which uses your login for reads and refuses writes in code, so the runner is the only way their work reaches GitHub.
+- `penny`, the command line ([D-91](docs/DECISIONS.md)), signs in only with a code you approve on the board, and what it writes is marked as a local agent's on the server: never your word, and never a crew assignment or a setting.
 - Source content is untrusted: every agent prompt says so, and model output is schema-validated and escaped before it reaches markdown, so it can't forge markers or headings.
 
 `scripts/verify-security.sh` checks the mechanical parts. Known gaps and trade-offs (rootful Docker, direct MCP delivery to Codex) are in [`docs/DECISIONS.md`](docs/DECISIONS.md).
@@ -555,6 +576,7 @@ services/buildkite-mcp/         proxy to Buildkite's MCP server, read scope only
 services/board/                 task board, crew, memory and stats: server + web app
 services/runner/                host service for coding jobs, replies and review-request tasks
 services/paperclip-tasks-mcp/   stdio bridge so sandboxed agents can update Paperclip tasks
+services/cli/                   penny: the board from the command line, for local agents (D-91)
 scripts/                        bootstrap, setup, health, backup/restore, security checks, auth helpers, todo CLI
 nix/                            opt-in Home Manager watcher and mDNS modules
 fixtures/                       calendar events, transcripts and a vault note for tests and demos

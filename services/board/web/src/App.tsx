@@ -27,11 +27,12 @@ import { BackupBanner, CardView, BuildkiteBanner, ClickHouseBanner, CloudflareBa
 import { CrewPicker, Drawer } from "./Drawer";
 import { Markdown, setSlackTeams } from "./markdown";
 import { PairScreen, PhonePanel } from "./Pairing";
+import { CliApprovePanel } from "./Cli";
 import { BUCKETS, BUCKET_NAMES, type Board, type Bucket, type Card, type Executor } from "./types";
 import { matches } from "./util";
 
 type Items = Record<Bucket, Card[]>;
-type Route = { kind: "board" } | { kind: "task"; ref: string; focus?: string } | { kind: "brief" } | { kind: "help" } | { kind: "settings" } | { kind: "phone" } | { kind: "pair"; code: string };
+type Route = { kind: "board" } | { kind: "task"; ref: string; focus?: string } | { kind: "brief" } | { kind: "help" } | { kind: "settings" } | { kind: "phone" } | { kind: "pair"; code: string } | { kind: "cli"; code: string };
 
 const HINTS: Record<Bucket, string> = {
   triage: "New tasks land here",
@@ -95,6 +96,7 @@ function parseRoute(): Route {
   if (h === "settings") return { kind: "settings" };
   if (h === "phone") return { kind: "phone" };
   if (h.startsWith("pair/")) return { kind: "pair", code: h.slice(5) };
+  if (h.startsWith("cli/")) return { kind: "cli", code: h.slice(4) };
   return { kind: "board" };
 }
 const go = (hash: string) => {
@@ -764,6 +766,7 @@ export function App() {
         />
       )}
       {route.kind === "phone" && <PhonePanel onClose={() => go("#/")} />}
+      {route.kind === "cli" && <CliApprovePanel code={route.code} onClose={() => go("#/")} />}
 
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => (

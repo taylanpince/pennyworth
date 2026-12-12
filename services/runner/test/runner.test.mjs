@@ -533,6 +533,38 @@ describe("executor picker (Engineer agents)", async () => {
   });
 });
 
+describe("PR writes for roles given them (D-93)", () => {
+  const base = { user: "Taylan", workspace: "/w", repos: [{ slug: "0xPolygon/example-api", path: "/w/example-api", base: "main", writable: true }], instructions: "Approve it." };
+  const task = { identifier: "PEN-18", title: "Indexer", description: "" };
+
+  it("offers approve and ready only to a role that has them, on a fresh session and a resumed one", () => {
+    assert.doesNotMatch(firstPrompt({ ...base, task, shells: ["llm"] }), /pennyworth (approve|ready)/);
+    assert.doesNotMatch(followUpPrompt(base), /pennyworth (approve|ready)/);
+    const fresh = firstPrompt({ ...base, task, shells: ["llm"], prWrites: ["approve", "ready"] });
+    assert.match(fresh, /pennyworth approve <PR link>…`: approve PRs on GitHub as Taylan[\s\S]*your own included: those need a colleague/);
+    assert.match(fresh, /pennyworth ready <PR link>…`: take draft PRs out of draft[\s\S]*your PRs stay drafts until Taylan says so/);
+    const resumed = followUpPrompt({ ...base, prWrites: ["ready"] });
+    assert.match(resumed, /Also yours, each checked against Taylan's words like a merge:\n  - `pennyworth ready/);
+    assert.doesNotMatch(resumed, /pennyworth approve/);
+  });
+});
+
+describe("the user's name", () => {
+  const base = { workspace: "/w", repos: [{ slug: "0xPolygon/example-api", path: "/w/example-api", base: "main", writable: true }], instructions: "Look at it.", observe: { cloudflare: true, buildkite: true } };
+  const task = { identifier: "PEN-18", title: "Indexer", description: "" };
+
+  it("asks for it in everything the agent writes, on a fresh session and a resumed one", () => {
+    const rule = /Call Taylan by name, or "you" when you write to them, in everything you write[\s\S]*Never "the user"/;
+    assert.match(firstPrompt({ ...base, user: "Taylan", task, shells: ["llm"] }), rule);
+    assert.match(followUpPrompt({ ...base, user: "Taylan" }), rule);
+    assert.match(observeSection("Taylan", base.observe), /zone Taylan can see[\s\S]*CI as Taylan sees it[\s\S]*\(`user_token_organization`\)/);
+  });
+
+  it("has nothing to ask for when no name is set", () => {
+    assert.doesNotMatch(firstPrompt({ ...base, user: "the user", task, shells: ["llm"] }), /Call the user by name/);
+  });
+});
+
 describe("engine switches", () => {
   it("gives the conversation and the state of the work before the instructions", () => {
     const base = { user: "Taylan", workspace: "/w", repos: [{ slug: "0xPolygon/example-api", path: "/w/example-api", base: "main", writable: true }], mode: "implement", instructions: "Implement it." };
@@ -675,6 +707,8 @@ describe("review requests handled on GitHub", async () => {
     assert.deepEqual(reviewTarget(slackTask), { owner: "0xsequence", repo: "live-contracts", number: 127, asked: "2026-10-06T22:19:27.000Z" });
     // An explicit PR line wins, whatever the title says and whichever other links are there.
     assert.deepEqual(reviewTarget({ title: "Reply to Omar", createdAt: "2026-10-07T08:00:00.000Z", description: "PR: https://github.com/a/b/pull/9\nSee also https://github.com/a/b/pull/8" }), { owner: "a", repo: "b", number: 9, asked: "2026-10-07T08:00:00.000Z" });
+    // A pinned message's marker carries `pin:`: the ask is still the message's time, not the task's.
+    assert.equal(reviewTarget({ title: "Review Patryk's PR", createdAt: "2026-12-09T14:02:01.743Z", description: "PR: https://github.com/a/b/pull/9\n\n<!-- source:source:slack:pin:D0AC1Q5GB1N:1796821285.746619 -->" }).asked, "2026-12-09T13:01:25.000Z");
   });
 
   it("leaves other tasks alone", () => {

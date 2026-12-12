@@ -6,7 +6,8 @@
 // pre-selects the account in Google's chooser; --primary makes it the account used for
 // Calendar and meeting documents (the first account is primary by default).
 //
-// Uses the installed-app loopback flow with PKCE. Requests read-only scopes only. On a
+// Uses the installed-app loopback flow with PKCE. Requests read-only scopes, and for the account made
+// --primary also calendar.events and calendar.events.freebusy, for calendar-mcp only (D-90). On a
 // server, set GOOGLE_AUTH_PORT and forward that port from the machine with the browser.
 // Self-contained (no local imports) so it runs with Node's type stripping.
 import { createHash, randomBytes } from "node:crypto";
@@ -17,6 +18,12 @@ const SCOPES = [
   "https://www.googleapis.com/auth/calendar.events.readonly",
   "https://www.googleapis.com/auth/drive.readonly",
   "https://www.googleapis.com/auth/gmail.readonly",
+];
+// Kept in step with CALENDAR_WRITE_SCOPES and MEET_SETTINGS_SCOPE in google.ts (this file has no local imports).
+const CALENDAR_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy",
+  "https://www.googleapis.com/auth/meetings.space.settings",
 ];
 
 const args = process.argv.slice(2);
@@ -29,6 +36,7 @@ const flag = (name: string) => {
 };
 const loginHint = flag("--email");
 const makePrimary = args.includes("--primary");
+const REQUESTED = makePrimary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES] : SCOPES;
 if (makePrimary) args.splice(args.indexOf("--primary"), 1);
 const [clientFile, outFile] = args;
 if (!clientFile || !outFile) {
@@ -104,8 +112,13 @@ const server = createServer(async (req, res) => {
     process.exit(1);
   }
   const granted = (tokens.scope ?? "").split(" ");
-  const unexpected = granted.filter((s) => s && !SCOPES.includes(s) && !["openid", "email", "profile"].includes(s));
-  if (unexpected.length) console.warn("warning: unexpected scopes granted:", unexpected.join(", "));
+  const unexpected = granted.filter((s) => s && !REQUESTED.includes(s) && !["openid", "email", "profile"].includes(s));
+  if (unexpected.length) {
+    // Like the board's Reconnect: nothing is saved with more access than was asked for.
+    res.writeHead(400).end("unexpected scopes granted; nothing saved (see terminal)");
+    console.error("unexpected scopes granted, nothing saved:", unexpected.join(", "));
+    process.exit(1);
+  }
   const email = await emailFor(tokens.access_token!);
   const creds = await existingCreds(client.client_id, client.client_secret);
   creds.client_id = client.client_id;
@@ -115,8 +128,8 @@ const server = createServer(async (req, res) => {
   delete creds.refresh_token;
   writeFileSync(outFile, JSON.stringify(creds, null, 2), { mode: 0o600 });
   chmodSync(outFile, 0o600);
-  res.writeHead(200, { "content-type": "text/plain" }).end(`Pennyworth: read-only access granted for ${email}. You can close this tab.`);
-  console.log(`Connected ${email} (read-only). Accounts: ${Object.keys(creds.accounts).join(", ")}; primary (Calendar, meeting docs): ${creds.primary}`);
+  res.writeHead(200, { "content-type": "text/plain" }).end(`Pennyworth: access granted for ${email}${makePrimary ? " (with calendar writes)" : ""}. You can close this tab.`);
+  console.log(`Connected ${email}${makePrimary ? " (read-only, plus calendar writes for the Assistant)" : " (read-only)"}. Accounts: ${Object.keys(creds.accounts).join(", ")}; primary (Calendar, meeting docs): ${creds.primary}`);
   server.close();
 });
 
@@ -131,7 +144,7 @@ server.listen(Number(process.env.GOOGLE_AUTH_PORT ?? 0), "127.0.0.1", () => {
     client_id: client.client_id,
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: SCOPES.join(" "),
+    scope: REQUESTED.join(" "),
     access_type: "offline",
     prompt: "consent",
     code_challenge: challenge,
@@ -139,6 +152,6 @@ server.listen(Number(process.env.GOOGLE_AUTH_PORT ?? 0), "127.0.0.1", () => {
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString();
-  console.log("Open this URL in your browser and approve read-only access:\n");
+  console.log(makePrimary ? "Open this URL in your browser and approve read-only access, plus calendar events for the Assistant:\n" : "Open this URL in your browser and approve read-only access:\n");
   console.log(auth.toString());
 });

@@ -143,6 +143,12 @@ for c in $containers; do
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
         && pass "github-mcp: only its secrets mounted" || fail "github-mcp has unexpected mounts: $mounts"
       ;;
+    *calendar-mcp*)
+      # The Assistant's calendar writes (D-90): backplane only; its secrets and the Google sign-in, read-only.
+      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "calendar-mcp: no published ports" || fail "calendar-mcp publishes ports"
+      ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/credentials/google_oauth.json|false$' | grep -q . \
+        && pass "calendar-mcp: only its secrets and the Google sign-in (read-only) mounted" || fail "calendar-mcp has unexpected mounts: $mounts"
+      ;;
     *board*)
       # 3120 is the trusted local board; 3121 (LAN, D-23) may be published, but only serves paired devices.
       local_port="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3120/tcp")}}')"
@@ -189,7 +195,15 @@ git ls-files --cached --others --exclude-standard | grep -qE '(^|/)(\.env|system
 
 echo "Capabilities (by construction)"
 pass "ops-mcp exposes no delete/replace/arbitrary-write tools (see services/ops-mcp/src/mcp/tools.ts)"
-pass "google-workspace-mcp requests only *.readonly scopes and has GET-only client code"
+# The primary account's consent adds the calendar's writes (D-90), used by calendar-mcp only; this service stays GET-only.
+[ "$(sed -n '/^export const SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -c 'readonly"')" = 3 ] \
+  && [ "$(sed -n '/^export const CALENDAR_WRITE_SCOPES = \[/,/^\];/p' services/google-workspace-mcp/src/google.ts | grep -oE '"https[^"]+"' | tr '\n' ' ')" = '"https://www.googleapis.com/auth/calendar.events" "https://www.googleapis.com/auth/calendar.events.freebusy" ' ] \
+  && grep -qxF 'export const MEET_SETTINGS_SCOPE = "https://www.googleapis.com/auth/meetings.space.settings";' services/google-workspace-mcp/src/google.ts \
+  && grep -qF 'export const scopesFor = (primary: boolean) => (primary ? [...SCOPES, ...CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE] : SCOPES);' services/google-workspace-mcp/src/google.ts \
+  && ! grep -qE 'method: "(POST|PATCH|PUT|DELETE)"' services/google-workspace-mcp/src/workspace.ts \
+  && ! grep -q 'CALENDAR_WRITE_SCOPES\|MEET_SETTINGS_SCOPE\|calendar-assistant' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/main.ts \
+  && pass "google-workspace-mcp: read-only scopes, plus the calendar's two and Meet's settings on the primary account for calendar-mcp; GET-only client code" \
+  || fail "google-workspace-mcp: its scopes or client code changed"
 # Slack: reads, plus saving a draft by exact name with fixed arguments; the name guard refuses every other write (D-46).
 grep -qF 'export const DRAFT_TOOL = "slack_send_message_draft";' services/slack-mcp/src/policy.ts && grep -qF 'export const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];' services/slack-mcp/src/policy.ts \
   && grep -qF 'upstreamArgs(name,' services/slack-mcp/src/main.ts && grep -qE '^const NEVER = /\(send\|post\|schedule' services/slack-mcp/src/policy.ts \
@@ -213,6 +227,9 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # with it lists its tools, and only the Assistant's list has writes.
   jira_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const W=/^(createJiraIssue|editJiraIssue|transitionJiraIssue|addOrEditJiraIssueComment|executeWrite|executeDestructive)$/; process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("jira")).map(([k,a])=>{const t=a.enabled_tools?.jira; return k+(Array.isArray(t)?(t.some(n=>W.test(n))?"=writes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
   { [ -z "$jira_agents" ] || [ "$jira_agents" = "assistant=writes writer=reads " ] || [ "$jira_agents" = "assistant=writes " ]; } && pass "$a: Jira is disabled, or the Assistant's (with writes) and the Writer's (reads only)" || fail "$a: Jira given to: $jira_agents"
+  # The calendar (D-90): writes on the user's word, for the Assistant only, never the scouts or the Writer.
+  cal_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).some(n=>/^calendar/.test(n))).map(([k])=>k+": ").sort().join(""))' "$a")"
+  { [ -z "$cal_agents" ] || [ "$cal_agents" = "assistant: " ]; } && pass "$a: calendar writes are disabled or limited to the Assistant" || fail "$a: calendar writes given to: $cal_agents"
   # The supervisor (D-76): the board and tasks only (no outside reads), and the only one that assigns from the board.
   sup="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const a=c.agents?.supervisor; const others=Object.entries(c.agents??{}).filter(([k,x])=>k!=="supervisor"&&(x.enabled_tools?.paperclip_tasks??[]).some(t=>t==="task_assign"||t==="board_overview")).map(([k])=>k); process.stdout.write(!a?"none":JSON.stringify(a.mcp_servers)+" "+others.join(","))' "$a")"
   { [ "$sup" = "none" ] || [ "$sup" = '["paperclip_tasks"] ' ]; } && pass "$a: the supervisor reads only the board and tasks, and nobody else assigns from the board" || fail "$a: the supervisor's servers or the assign tool changed: $sup"
@@ -348,11 +365,16 @@ gh_mutations="$(sed -n '/^export const GRAPHQL/,/^} as const;/p' services/github
   && pass "github-mcp: GraphQL limited to fixed documents whose only mutations add an issue to a project and set its status" || fail "github-mcp: unexpected GraphQL mutations: $gh_mutations"
 # The runner merges the PRs a task lists (D-46): its only GitHub writes are merge and update-branch (REST, checked
 # against merges.WRITES) and marking a draft ready (one fixed GraphQL mutation). Pushes and draft PRs go through publish().
+# Roles given github_writes (D-93) also approve (a review that is only ever a bare approval) and ready PRs, on the user's word.
 merge_writes="$(sed -n '/^export const WRITES/,/^\];/p' services/runner/src/merges.mjs | grep -oE 'method: "[A-Z]+", path: /[^ ]+/' | tr '\n' ' ')"
-[ "$merge_writes" = 'method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/merge$/ method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/update-branch$/ ' ] \
+[ "$merge_writes" = 'method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/merge$/ method: "PUT", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/update-branch$/ method: "POST", path: /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+\/reviews$/ ' ] \
   && [ "$(grep -o 'mutation([^)]*) { [A-Za-z]*' services/runner/src/merges.mjs | awk '{print $NF}' | tr '\n' ' ')" = "markPullRequestReadyForReview " ] \
   && [ "$(grep -c '"-X"' services/runner/src/main.mjs)" = 1 ] && grep -q 'merges.WRITES.some(' services/runner/src/main.mjs \
-  && pass "runner: merge queue writes only merges, branch updates and ready-for-review (services/runner/src/merges.mjs)" || fail "runner: unexpected merge-queue writes: $merge_writes"
+  && grep -qF 'if (/\/reviews$/.test(path) && (fields.event !== "APPROVE" || Object.keys(fields).some((k) => !["event", "commit_id"].includes(k)))) throw' services/runner/src/main.mjs \
+  && grep -qF 'export const ROLE_WRITES = ["approve", "ready"];' services/runner/src/merges.mjs \
+  && grep -qF '  if (!ctx.githubWrites?.includes(action)) throw new UserError(' services/runner/src/main.mjs \
+  && [ "$(awk '/^async function agentPrWrite/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, action,' | cut -d: -f1)" -lt "$(awk '/^async function agentPrWrite/,/^}/' services/runner/src/main.mjs | grep -n 'mergeGithub.approve(' | cut -d: -f1)" ] \
+  && pass "runner: merge queue writes only merges, branch updates and ready-for-review; approvals only bare, by roles given them, after the check (services/runner/src/merges.mjs, D-93)" || fail "runner: unexpected merge-queue or PR writes: $merge_writes"
 # The Engineer's own tools (docs/design/conversational-engineers.md): a fixed command list on the per-run
 # loopback endpoint, every write checked against the user's words, and the check given nothing else. Draft PRs and
 # Primer documents of the agent's own work skip it (D-70): a PR counts as its own only where the runner opened it (the PR watch and the cross-model review only read that record).
@@ -387,7 +409,7 @@ grep -qF 'export const MAINTAINER_TOOLS = ["gh", "status", "push", "pr", "engine
   && pass "runner: the maintainer reads nothing private, works in its one repository (gh and fetches too), never merges, and is never the supervisor's (D-88)" \
   || fail "runner: what the maintainer can read, reach or do changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
-[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
+[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
   && grep -q 'check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command,' services/runner/src/main.mjs \
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \
@@ -395,14 +417,49 @@ tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelp
   && [ "$(grep -c 'own-pr:' services/runner/src/main.mjs)" = 4 ] && [ "$(grep -c 'state.set(`own-pr:${prUrl}`, issue.id);' services/runner/src/main.mjs)" = 1 ] \
   && [ "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "merge"' | cut -d: -f1)" -lt "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'ctx.merge = ' | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "primer"' | cut -d: -f1)" -lt "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'savePrimer(' | head -1 | cut -d: -f1)" ] \
-  && grep -q '^export function authorizePrompt({ user, action, aws = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \
+  && grep -q '^export function authorizePrompt({ user, action, aws = false, pr = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \
   && grep -q 'primerTokenFile: join(secrets, "primer_mcp_read_token")' services/runner/src/config.mjs \
   && ! grep -q primerPublishTokenFile services/runner/src/engines.mjs \
   && grep -q 'slackTokenFile: join(secrets, "slack_mcp_read_token")' services/runner/src/config.mjs \
   && grep -q 'gleanTokenFile: join(secrets, "glean_mcp_read_token")' services/runner/src/config.mjs \
   && grep -q 'const reads = observes(engine.kind) ? privateReads(cfg) : \[\];' services/runner/src/engines.mjs \
   && pass "runner: the Engineer's push, merge, and pr and Primer publishing beyond its own work (D-70), are checked against the user's words only (services/runner/src/authorize.mjs); jobs hold only read tokens, and Slack, Glean and other tasks go to Claude Code and Codex only" || fail "runner: the Engineer's tools or their check changed: $tools"
-pass "no email/Slack/Telegram send or calendar write tool is configured for any agent"
+pass "no email/Slack/Telegram send tool is configured for any agent"
+# The calendar (D-90): every write asks the board first, which checks the user's comment in code; its token opens nothing
+# else on the internal API; only events Pennyworth made can change; the read-only connector never holds the write credential.
+# Writes are charged when allowed and given back only when Google answered without making the change.
+[ "$(grep -c 'return this.write({' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'sendUpdates=' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'await this.meetSettings(' services/google-workspace-mcp/src/calendar-assistant.ts)" = 3 ] \
+  && [ "$(grep -c 'await this.meetSettings(' <(sed -n '/return this.write({/,/^    });$/p' services/google-workspace-mcp/src/calendar-assistant.ts))" = 3 ] \
+  && grep -qF 'if (err instanceof NotWritten || err instanceof CalendarRefused) await this.refund(r.grant).catch(() => {});' services/google-workspace-mcp/src/calendar-assistant.ts \
+  && grep -qF 'if (ev.extendedProperties?.private?.[MARKER] !== "1" || ev.organizer?.self === false)' services/google-workspace-mcp/src/calendar-assistant.ts \
+  && grep -qF 'if (res.ok && j.ok === true && typeof j.grant === "string") return { ok: true, grant: j.grant };' services/google-workspace-mcp/src/calendar-main.ts \
+  && grep -qF 'if (calendarOnly && !/^\/internal\/calendar\/(authorize|refund)$/.test(url.pathname)) throw new HttpError(401, "unauthorized");' services/board/src/app.ts \
+  && grep -qF 'const ok = Boolean(g && Date.now() - g.at < REFUND_MS);' services/board/src/calendargate.ts \
+  && grep -qF "if (!isUsers(comment, me)) return { ok: false, reason: \"the comment it names isn't the user's own\" };" services/board/src/calendargate.ts \
+  && ! grep -q 'calendar' <(sed -n '/^  google-workspace-mcp:/,/^  [a-z-]*:$/p' compose.yaml | grep -v CALENDAR_ID) \
+  && ! grep -rq 'calendar-mcp\|CALENDAR_WRITE_SCOPES' services/runner/src \
+  && pass "calendar-mcp: every write is checked against the user's comment by the board, only on events it made; jobs and the read-only connector never get it" \
+  || fail "calendar-mcp: the check on calendar writes changed"
+# The CLI (D-91): what a CLI token writes is a local agent's, marked by the board on the server, and every check for the
+# user's words refuses it. A token writes only the board's own state and the user's tasks; it never assigns the crew.
+grep -qF 'return c.authorType === "user" && !String(c.body ?? "").includes(RUNNER_MARKER) && !fromCli(c.body);' services/runner/src/paperclip.mjs \
+  && grep -qF '|| text.includes(SUPERVISOR_MARKER) || fromCli(text)) return "";' services/runner/src/commands.mjs \
+  && grep -qF '&& !fromCli(c.body) && stripHidden(c.body).trim() && !isCommand(c.body, c);' services/runner/src/thread.mjs \
+  && grep -qF '|| notUsersWords(c.body);' services/board/src/calendargate.ts \
+  && grep -qF '|| comment.authorAgentId || notUsersWords(comment.body)) return' services/board/src/memoryapi.ts \
+  && grep -qF 'if (who.kind === "cli" && !cliMayWrite(String(req.method), path)) throw' services/board/src/app.ts \
+  && grep -qF 'return method === "GET" || CLI_WRITES.some(([m, re]) => m === method && re.test(path));' services/board/src/cli.ts \
+  && grep -qF 'if (!session || session.kind !== "cli") throw new HttpError(401,' services/board/src/app.ts \
+  && grep -qF 'who = session?.kind === "device" ? { kind: "device", session } : { kind: "none" };' services/board/src/app.ts \
+  && grep -qF 'if (cli) return cliComment(ctx, issue, cli,' services/board/src/app.ts \
+  && [ "$(grep -c 'cliMarker(cli.id)' services/board/src/app.ts)" -ge 5 ] \
+  && grep -qF 'if (notUsersWords(part.description)) throw new HttpError(409,' services/board/src/app.ts \
+  && [ "$(awk '/^async function handleCliWakes/,/^}/' services/runner/src/main.mjs | grep -cE 'automation\("followUps"\)|SUPERVISOR_MARKER\) && !state.get\(`supervised:|isAgentSubtask\(full\) && !state.get\(`approved:')" = 3 ] \
+  && ! grep -qE '\["POST", .*(agents|handover|recurring|pass|automation)' <(sed -n '/^export const CLI_WRITES/,/^];/p' services/board/src/cli.ts) \
+  && pass "board: the CLI's writes are marked as a local agent's and never count as the user's word; it can't assign the crew or change settings (D-91)" \
+  || fail "board: what a CLI token may do, or how its words are kept from the user's, changed"
 
 echo
 [ "$fails" -eq 0 ] && echo "All security checks passed." || { echo "$fails security check(s) failed."; exit 1; }

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MultiWorkspace } from "../src/accounts.js";
-import { SCOPES } from "../src/google.js";
+import { CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE, SCOPES, scopesFor } from "../src/google.js";
 import { Reconnect } from "../src/reconnect.js";
 
 const credsFile = () => {
@@ -18,7 +18,7 @@ const credsFile = () => {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** Google's token and profile endpoints, answering as `email`. */
-function google(email: string, scope = SCOPES.join(" ")) {
+function google(email: string, scope = scopesFor(true).join(" ")) {
   const calls: { url: string; body?: string }[] = [];
   const impl = (async (url: string | URL, init?: RequestInit) => {
     calls.push({ url: String(url), body: init?.body ? String(init.body) : undefined });
@@ -53,12 +53,14 @@ describe("sign-in state", () => {
 describe("reconnect from the board", () => {
   const redirect = "http://127.0.0.1:3120/google/callback";
 
-  it("asks Google for the read-only scopes, for that account, with PKCE", () => {
-    const { url } = new Reconnect(credsFile()).start("me@work.com", redirect);
+  it("asks Google for the read-only scopes, and the calendar's writes for the primary account only (D-90), with PKCE", () => {
+    const r = new Reconnect(credsFile());
+    const { url } = r.start("me@work.com", redirect);
     const q = new URL(url).searchParams;
     expect(q.get("client_id")).toBe("cid");
     expect(q.get("redirect_uri")).toBe(redirect);
-    expect(q.get("scope")).toBe(SCOPES.join(" "));
+    expect(q.get("scope")).toBe([...SCOPES, ...CALENDAR_WRITE_SCOPES, MEET_SETTINGS_SCOPE].join(" "));
+    expect(new URL(r.start("me@side.io", redirect).url).searchParams.get("scope")).toBe(SCOPES.join(" "));
     expect(q.get("login_hint")).toBe("me@work.com");
     expect(q.get("code_challenge_method")).toBe("S256");
     expect(q.get("access_type")).toBe("offline");
@@ -93,6 +95,9 @@ describe("reconnect from the board", () => {
     await expect(other.finish(stateOf(other.start("me@work.com", redirect).url), "c")).rejects.toThrow(/signed in as me@side.io, not me@work.com/);
     const wide = new Reconnect(path, google("me@work.com", `${SCOPES.join(" ")} https://www.googleapis.com/auth/gmail.send`).impl);
     await expect(wide.finish(stateOf(wide.start("me@work.com", redirect).url), "c")).rejects.toThrow(/unexpected scopes/);
+    // A secondary account never takes the calendar's writes.
+    const side = new Reconnect(path, google("me@side.io").impl);
+    await expect(side.finish(stateOf(side.start("me@side.io", redirect).url), "c")).rejects.toThrow(/unexpected scopes/);
     expect(readFileSync(path, "utf8")).toBe(before);
   });
 
@@ -110,7 +115,7 @@ describe("reconnect from the board", () => {
 
 it("adds a new account only when explicitly requested, preserving the primary", async () => {
   const path = credsFile();
-  const r = new Reconnect(path, google("new@home.io").impl);
+  const r = new Reconnect(path, google("new@home.io", SCOPES.join(" ")).impl);
   const { url } = r.start("new@home.io", "http://localhost:3120/google/callback", true);
   await r.finish(stateOf(url), "code");
   const saved = JSON.parse(readFileSync(path, "utf8"));

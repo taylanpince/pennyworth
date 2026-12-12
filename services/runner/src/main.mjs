@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { FOR_OTHERS, RUNNER_MARKER, SUPERVISOR_MARKER, deliveredFrom, isAgentSubtask, isUserPart, ownRequest, findRepos, mentionedRepos, isClaudeModel, normalizeRepo, openrouterModels, crewNames, personaFor, roleEngine, parseCommand, pickedEngine, pickedReviewers, pickerFor, repoAllowed, roleReviewers, resolveEngine, resolveShells, stripHidden } from "./commands.mjs";
+import { FOR_OTHERS, RUNNER_MARKER, SUPERVISOR_MARKER, cliWake, fromCli, deliveredFrom, isAgentSubtask, isUserPart, ownRequest, findRepos, mentionedRepos, isClaudeModel, normalizeRepo, openrouterModels, crewNames, personaFor, roleEngine, parseCommand, pickedEngine, pickedReviewers, pickerFor, repoAllowed, roleReviewers, resolveEngine, resolveShells, stripHidden } from "./commands.mjs";
 import { loadConfig } from "./config.mjs";
 import { observes, runAgent } from "./engines.mjs";
 import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
@@ -21,7 +21,7 @@ import { codexModels, readApproval, resolveModelAlias, resolveOpenRouterModel, w
 import { Paperclip } from "./paperclip.mjs";
 import { branchGuidance, checkBranchName, chooseBranchName, exampleBranches } from "./branch.mjs";
 import { cleanMessages, leakIn, leaksInternal, stripAttribution, writePrDescription } from "./describe.mjs";
-import { TOOL_NEWS, TOOL_NEWS_LATEST, branchesFooter, slackSources, firstPrompt, followUpPrompt, latestReport, prSummary, prTitle, subtaskSummary, runOutcome, stripCommitLine } from "./prompt.mjs";
+import { TOOL_NEWS, TOOL_NEWS_LATEST, branchesFooter, slackSources, cliWakeInstructions, firstPrompt, followUpPrompt, latestReport, prSummary, prTitle, subtaskSummary, runOutcome, stripCommitLine } from "./prompt.mjs";
 import { PRIMER_FILES, primerCall, primerLink, publishDocument, readDocument } from "./primer.mjs";
 import { startRepoHelper } from "./repohelper.mjs";
 import { baseRef, branchChanges, carryOver, dirtyCheckouts, ensureRepo, findBranches, keepBranches, messagesSince, moveOffDefault, readManifest, signUnsigned, workspacePath, workspaceRepos } from "./workspace.mjs";
@@ -37,6 +37,7 @@ import { REPLY_MARKER, fence, prSnapshot, stateSection, threadEntries, threadSec
 import { authorize } from "./authorize.mjs";
 import { readBusy } from "./busy.mjs";
 import { boardMessage, formatSearch, memoryHash, memoryScope, recallMemory } from "./memory.mjs";
+import { pruneCache, pruneWorkspaces } from "./prune.mjs";
 import { engineKind, isRetry, jobUsage, usageFromEvents, usageFromLog } from "./usage.mjs";
 
 const execFileP = promisify(execFile);
@@ -112,8 +113,31 @@ async function poll() {
     lastMergeCheck = Date.now();
     await advanceMerges().catch((err) => log("merge check failed", { err: String(err.message ?? err).slice(0, 300) }));
   }
+  // Closed tasks' workspaces and unused cache clones (D-89), every few hours.
+  if (cfg.prune?.enabled !== false && Date.now() - Date.parse(state.get("prune:last") || 0) >= (cfg.prune?.interval_hours ?? 6) * 3_600_000) {
+    state.set("prune:last", new Date().toISOString());
+    await prune().catch((err) => log("prune failed", { err: String(err.message ?? err).slice(0, 300) }));
+  }
   state.set("last_poll", now);
   drainQueue();
+}
+
+/** Free disk (D-89): closed tasks' workspaces and homes, then cache clones nothing has used lately. */
+async function prune() {
+  const busy = (id) => running.has(id) || queue.some((q) => q.issue?.id === id);
+  const removed = await pruneWorkspaces({
+    cfg,
+    tasks: state.tasks(),
+    issue: (id) => pc.issue(id),
+    busy,
+    // A reopened task starts a fresh session: its engine's session went with the home.
+    forget: (id) => state.updateTask(id, { session_id: null }),
+    days: cfg.prune?.workspace_days ?? 7,
+    log,
+  });
+  // The cache only while nothing runs: a job starting now may be cloning from it.
+  const cache = running.size ? [] : pruneCache({ workDir: cfg.workDir, days: cfg.prune?.cache_days ?? 30, log });
+  if (removed.length || cache.length) log("pruned", { workspaces: removed.length, cache: cache.length });
 }
 
 // ------------------------------------------------------------------ recurring tasks (D-25)
@@ -331,6 +355,8 @@ async function closeReviewedTasks() {
   const gh = await findRealGh();
   for (let issue of await pc.myOpenIssues()) {
     if ((issue.labels ?? []).some((l) => l.name === cfg.label || l.name === "recurring")) continue; // coding tasks are the runner's own; recurring ones are instructions
+    // Closed once already: you reopened it, so it isn't done whatever GitHub says (PEN-8588).
+    if (state.get(`review_closed:${issue.id}`)) continue;
     if (issue.descriptionTruncated) issue = await pc.issue(issue.id);
     const target = reviewTarget(issue);
     if (!target) continue;
@@ -347,6 +373,7 @@ async function closeReviewedTasks() {
     const outcome = reviewOutcome(pr, githubLogin, target.asked);
     if (!outcome) continue;
     await pc.setStatus(issue.id, outcome.status, outcome.comment);
+    state.set(`review_closed:${issue.id}`, new Date().toISOString());
     log("review task closed", { issue: issue.identifier, status: outcome.status, pr: pr.url });
   }
 }
@@ -522,6 +549,35 @@ const followUps = (issueId) => JSON.parse(state.get(`followups:${issueId}`) || "
 const refOf = (issue) => ({ id: issue.id, identifier: issue.identifier, assigneeAgentId: issue.assigneeAgentId });
 const tokenOf = (file) => readFileSync(file, "utf8").trim();
 const DAY = 24 * 3_600_000;
+
+/**
+ * A local agent's comment for this part's agent (`penny comment --wake`, D-91): a turn under the runner's
+ * heading with the comment fenced, never the user's word. Like a watch's turn, it waits while the task is
+ * hands-off or waits on the user's answer; a wake from before the runner first saw the task is dropped.
+ */
+async function handleCliWakes(issue, comments, engineerIds, recent) {
+  const waiting = comments.filter((c) => cliWake(c) && !state.handled(c.id));
+  if (!waiting.length) return;
+  // A day-old note is dropped rather than run whenever a hold lifts.
+  const stale = waiting.filter((c) => !recent(c) || !engineerIds.has(issue.assigneeAgentId) || Date.now() - Date.parse(c.createdAt) > DAY);
+  for (const c of stale) state.markHandled(c.id, issue.id);
+  const wakes = waiting.filter((c) => !stale.includes(c));
+  if (!wakes.length) return;
+  // A turn the user didn't start: behind the automation switch (D-75), like a watch's or a follow-up's. It waits.
+  if (!automation("followUps")) return;
+  if (await handsOff(issue)) return;
+  if (waitingOnUser(comments, Paperclip.isUserInstruction)) return;
+  const full = await pc.issue(issue.id);
+  const description = String(full.description ?? "");
+  // The supervisor's part starts as hers first (startSupervised), so her hold on publishing (D-76) is in place.
+  if (description.includes(SUPERVISOR_MARKER) && !state.get(`supervised:${issue.id}`)) return;
+  // A sub-task an agent proposed waits for the user's go-ahead (D-24), and the runner's own parts (a review round)
+  // run when the runner says: a local agent's note starts neither.
+  if ((isAgentSubtask(full) && !state.get(`approved:${issue.id}`)) || description.includes(RUNNER_MARKER)) return void wakes.forEach((c) => state.markHandled(c.id, issue.id));
+  for (const c of wakes) state.markHandled(c.id, issue.id);
+  log("local agent wake", { issue: issue.identifier, comments: wakes.length });
+  await dispatch({ issue: refOf(issue), instructions: cliWakeInstructions(wakes.map((c) => stripHidden(c.body).trim())), event: "local" });
+}
 
 /** Whether an automatic turn may start on the task now; false keeps what came in for a later check. */
 async function mayStart(issue) {
@@ -821,7 +877,7 @@ async function startRound(full, { review, heads, engineers, reviewer, author, re
  */
 async function afterCrossReview(part, ended) {
   const authorId = state.get(`xreview-part:${part.id}`);
-  if (!authorId || !ended?.event) return; // the user's own turns on Linus's part aren't rounds
+  if (!authorId || !ended?.event || ended.event === "local") return; // the user's own turns (and a local agent's, D-91) on Linus's part aren't rounds
   const index = Number(state.get(`xreview-slot:${part.id}`) ?? 0);
   // Read and written before anything awaits: two reviewers can finish at once.
   const review = reviewOf(authorId);
@@ -871,10 +927,12 @@ async function handleIssue(issue, engineerIds) {
   // Comments written before the runner first saw the task only count if they are recent
   // (so "comment, then add the label" works, but old discussions don't trigger jobs).
   const horizon = known ? 0 : Date.now() - (cfg.first_seen_lookback_minutes ?? 30) * 60_000;
-  const userComments = (await pc.comments(issue.id)).filter((c) => Paperclip.isUserInstruction(c));
+  const all = await pc.comments(issue.id);
+  const userComments = all.filter((c) => Paperclip.isUserInstruction(c));
   const comments = userComments.filter((c) => !state.handled(c.id));
   const fresh = comments.filter((c) => known || Date.parse(c.createdAt) >= horizon);
   for (const c of comments.filter((x) => !fresh.includes(x))) state.markHandled(c.id, issue.id);
+  await handleCliWakes(issue, all, engineerIds, (c) => known || Date.parse(c.createdAt) >= horizon);
   if (!fresh.length) {
     // Newly assigned to an Engineer without comments. A task the user wrote themselves is the
     // request (its description); otherwise ask, once.
@@ -1031,9 +1089,10 @@ async function dispatch(job) {
   const waiting = queue.find((j) => j.issue.id === issue.id);
   if (waiting) {
     // The user's words lead whenever they're in the turn; what a watch brings in joins as a runner note.
-    const note = (j) => (j.event ? `(Runner note: ${j.instructions})` : j.instructions);
+    const note = (j) => (j.event === "local" ? `(A note from a local agent, not ${cfg.selfName}'s word: ${j.instructions})` : j.event ? `(Runner note: ${j.instructions})` : j.instructions);
     waiting.instructions = waiting.event === job.event ? `${waiting.instructions}\n\n${job.instructions}` : `${note(waiting)}\n\n${note(job)}`;
-    waiting.event = Boolean(waiting.event && job.event);
+    // Two turns of one kind keep their heading (a supervisor's, a local agent's); mixed ones read as the runner's, or the user's when theirs is in it.
+    waiting.event = waiting.event === job.event ? waiting.event : Boolean(waiting.event && job.event);
     saveQueue();
     return;
   }
@@ -1152,11 +1211,24 @@ const mergeGithub = {
     const res = JSON.parse(stdout);
     if (res.errors?.length) throw new Error(res.errors.map((e) => e.message).join("; "));
   },
+  /** The PR and who we are on GitHub, for approving or readying it (D-93). */
+  async brief(repo, number) {
+    const [owner, name] = repo.split("/");
+    const { stdout } = await execFileP(await findRealGh(), ["api", "graphql", "-f", `query=${merges.BRIEF_QUERY}`, "-f", `owner=${owner}`, "-f", `repo=${name}`, "-F", `number=${number}`], { maxBuffer: 4 * 1024 * 1024 });
+    const data = JSON.parse(stdout).data;
+    return { viewer: data?.viewer?.login, pr: data?.repository?.pullRequest };
+  },
+  /** An approving review, pinned to the head that was checked: a later push isn't approved by it. */
+  async approve(repo, number, head) {
+    return githubWrite(`repos/${repo}/pulls/${number}/reviews`, { event: "APPROVE", commit_id: head }, "POST");
+  },
 };
 
-async function githubWrite(path, fields) {
-  if (!merges.WRITES.some((w) => w.method === "PUT" && w.path.test(path))) throw new Error(`refused GitHub write ${path}`);
-  const args = ["api", "-X", "PUT", path];
+async function githubWrite(path, fields, method = "PUT") {
+  if (!merges.WRITES.some((w) => w.method === method && w.path.test(path))) throw new Error(`refused GitHub write ${method} ${path}`);
+  // A review is only ever an approval, without text (D-93).
+  if (/\/reviews$/.test(path) && (fields.event !== "APPROVE" || Object.keys(fields).some((k) => !["event", "commit_id"].includes(k)))) throw new Error("refused a review that isn't a bare approval");
+  const args = ["api", "-X", method, path];
   for (const [k, v] of Object.entries(fields)) args.push("-f", `${k}=${v}`);
   const { stdout } = await execFileP(await findRealGh(), args);
   return JSON.parse(stdout || "{}");
@@ -1366,7 +1438,7 @@ async function allowWrite(ctx, action, targets, extra = {}) {
   const words = comments ? writeWords(comments) : ctx.words;
   const verdict = await authorize({ cfg, user: cfg.selfName, action, targets, words, ...extra });
   log("write checked", { issue: ctx.issue.identifier, action, targets: targets.length, allowed: verdict.allowed, how: verdict.how, reason: verdict.reason.slice(0, 200) });
-  if (!verdict.allowed) throw new UserError(`Not done: this needs ${cfg.selfName}'s go-ahead (${verdict.reason}). Say exactly what you'd ${action === "merge" ? "merge" : action === "aws" ? "run" : "publish"} and ask them; don't try again in this turn.`);
+  if (!verdict.allowed) throw new UserError(`Not done: this needs ${cfg.selfName}'s go-ahead (${verdict.reason}). Say exactly what you'd ${{ merge: "merge", aws: "run", approve: "approve", ready: "mark ready for review" }[action] ?? "publish"} and ask them; don't try again in this turn.`);
   usedCommands(words);
   (ctx.allowed ??= new Set()).add(key);
 }
@@ -1594,6 +1666,37 @@ async function agentMerge(ctx, args) {
   return `Queued ${prs.map((p) => `#${p.number}`).join(", ")}: the merges start when this run ends, one at a time${gap !== undefined ? `, ${gap} minutes apart` : ""}. Each must be approved, with green checks and a green base branch, or the queue stops and says why on the task.`;
 }
 
+/**
+ * `pennyworth approve` and `pennyworth ready` (D-93): an approving review as the user, or a draft taken
+ * out of draft, on PRs in the user's orgs. Only for roles given them (`github_writes` on the role), and
+ * each checked against the user's words like a merge. Done now, one PR at a time, in the order given.
+ */
+async function agentPrWrite(ctx, action, args) {
+  if (!ctx.githubWrites?.includes(action)) throw new UserError(`\`pennyworth ${action}\` isn't one of your tools: ask ${cfg.selfName} to do it on GitHub, or to pass it to someone who can.`);
+  const prs = merges.findPrs((Array.isArray(args.prs) ? args.prs : []).join("\n"));
+  if (!prs.length) throw new UserError("Name the pull requests as links or org/repo#number.");
+  const outside = prs.filter((p) => !repoAllowed(normalizeRepo(p.repo), cfg.allowed_orgs));
+  if (outside.length) throw new UserError(`Only PRs in ${cfg.allowed_orgs.join(", ")}: ${outside.map((p) => p.url).join(", ")}.`);
+  await allowWrite(ctx, action, prs.map((p) => p.url));
+  const lines = [];
+  for (const p of prs) {
+    try {
+      const { viewer, pr } = await mergeGithub.brief(p.repo, p.number);
+      if (!pr) throw new Error("GitHub didn't find it");
+      const d = action === "approve" ? merges.approveDecision(pr, viewer) : merges.readyDecision(pr);
+      if (d.do === "approve") await mergeGithub.approve(p.repo, p.number, pr.headRefOid);
+      else if (d.do === "ready") await mergeGithub.markReady(pr.id);
+      const done = d.do === "approve" ? `approved at ${pr.headRefOid.slice(0, 7)}` : d.do === "ready" ? "marked ready for review" : undefined;
+      lines.push(`${p.url}: ${done ?? (d.do === "skip" ? `nothing to do (${d.why})` : `not done: ${d.why}`)}`);
+      log(`pr ${action}`, { issue: ctx.issue.identifier, pr: p.url, did: d.do });
+    } catch (err) {
+      lines.push(`${p.url}: not done: GitHub refused (${String(err.stderr || err.message || err).trim().slice(0, 200)})`);
+      log(`pr ${action} failed`, { issue: ctx.issue.identifier, pr: p.url, err: String(err.stderr || err.message || err).slice(0, 300) });
+    }
+  }
+  return lines.join("\n");
+}
+
 /** The user's task an Engineer's part belongs to (D-45), or undefined. */
 async function crewParent(full) {
   if (!full.parentId) return undefined;
@@ -1621,7 +1724,7 @@ async function crewContext(full) {
     const persona = agents.find((a) => a.id === k.assigneeAgentId)?.metadata?.persona;
     if (k.id === full.id || typeof persona?.name !== "string" || (reviewing && state.get(`xreview-part:${k.id}`))) continue;
     const comments = await pc.comments(k.id);
-    const report = [...comments].reverse().find((c) => !Paperclip.isUserInstruction(c));
+    const report = [...comments].reverse().find((c) => !Paperclip.isUserInstruction(c) && !fromCli(c.body));
     if (from.has(k.identifier)) others.push({ name: persona.name, identifier: k.identifier, conversation: transcript(threadEntries(comments, { user: cfg.selfName, agents, replyBy: persona.name }), { budget: 20_000 }) });
     else if (report) others.push({ name: persona.name, identifier: k.identifier, report: stripHidden(report.body).trim().slice(0, 4000) });
   }
@@ -1735,6 +1838,8 @@ async function startJob({ issue, instructions, event = false }) {
     // A Paperclip hiccup here mustn't fail the job: without the list, it's an ordinary role.
     const assignee = (await pc.engineerAgents().catch(() => [])).find((a) => a.id === full.assigneeAgentId);
     const cad = isCadRole(assignee);
+    // PR writes beyond merging that this role was given (D-93): approving and taking out of draft.
+    const githubWrites = (assignee?.metadata?.role?.githubWrites ?? []).filter((w) => merges.ROLE_WRITES.includes(w));
     // The maintainer (D-88): Pennyworth's own repository only, and nothing private to read.
     const maint = isMaintainerRole(assignee);
     if (maint && !cfg.maintainer.repo) throw new UserError("I work on Pennyworth itself, but no repository is set: add `maintainer: { repo: <org/name> }` to config/runner.yaml.");
@@ -1835,14 +1940,14 @@ async function startJob({ issue, instructions, event = false }) {
     // The conversation (all of it for a new session, what's new for a resumed one) and where the work stands.
     const { thread, stand, words } = await conversation(issue, workspace, { instructions, resumed, persona });
     let prompt = resumed
-      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, crew, observe, thread, stand, memory })
-      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)) });
+      ? followUpPrompt({ user: cfg.selfName, instructions, event, news: TOOL_NEWS.filter((n) => n.version > Number(state.get(`tools_seen:${issue.id}`) || 0)), workspace, repos, branches, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, crew, observe, thread, stand, memory, prWrites: githubWrites })
+      : firstPrompt({ user: cfg.selfName, task: full, event, followUps: automation("followUps"), workspace, repos, branches, shells: runShells, instructions, files, primer, primerEnabled: cfg.primerEnabled && !cad && !maint, persona, crew, observe, thread, stand, team: crewNames(await pc.agents().catch(() => engineers)), memory, restarted: Boolean(state.get(`restarted:${issue.id}`)), prWrites: githubWrites });
     if (runtime) prompt += `\n\n${runtime.instructions}\n\nThese CAD-specific workflow instructions replace the generic repository/commit and Primer guidance above. The current user request still defines what to design.\n`;
     if (maint) prompt += `\n\n${maintainerInstructions(cfg.maintainer.repo)}\n`;
     if (!resumed) state.set(`restarted:${issue.id}`, "");
     state.set(`tools_seen:${issue.id}`, String(TOOL_NEWS_LATEST));
     const tipsBefore = await branchTips(workspace);
-    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, ...(cad ? { allowedTools: CAD_TOOLS } : {}), ...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {}) };
+    tools = { issue, workspace, words, instructions, event, kind: engine.kind, who: persona?.name, memoryScope: memoryOf, signal: controller.signal, githubWrites, ...(cad ? { allowedTools: CAD_TOOLS } : {}), ...(maint ? { allowedTools: MAINTAINER_TOOLS, onlyRepo: cfg.maintainer.repo } : {}) };
     const helper = repoHelper.register(tools);
     let result;
     try {
@@ -2314,7 +2419,9 @@ async function publishBranch(issue, full, r, command, rows, text) {
  * user wrote, which is where PR wording rules live (PEN-357's "Title: … Body: …").
  */
 async function prRequest(full) {
-  const own = [full.title, requestFrom(full) || stripHidden(full.description ?? "").trim()].filter(Boolean).join("\n\n");
+  // A local agent's description (D-91) is no request for the PR's wording.
+  // A task a local agent wrote (D-91) is no request for the PR's wording: neither its description nor its title.
+  const own = fromCli(full.description) ? requestFrom(full) : [full.title, requestFrom(full) || stripHidden(full.description ?? "").trim()].filter(Boolean).join("\n\n");
   if (!isAgentSubtask(full)) return own;
   const parent = await pc.issue(full.parentId).catch(() => undefined);
   const parentText = parent ? ownRequest(parent) : "";
@@ -2427,6 +2534,8 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   push: (ctx, args) => agentPublish(ctx, "push", args),
   pr: (ctx, args) => agentPublish(ctx, "pr", args),
   merge: agentMerge,
+  approve: (ctx, args) => agentPrWrite(ctx, "approve", args),
+  ready: (ctx, args) => agentPrWrite(ctx, "ready", args),
   engine: agentEngine,
   primer: agentPrimer,
   pass: agentPass,

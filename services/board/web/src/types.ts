@@ -243,7 +243,7 @@ export interface GoogleAccount {
 export interface CommentView {
   id: string;
   body: string;
-  author: { kind: "me" | "runner" | "agent" | "user"; name: string };
+  author: { kind: "me" | "runner" | "agent" | "user" | "cli"; name: string };
   createdAt: string;
   /** A question for you (`pennyworth ask`): its options become buttons until you answer. */
   ask?: { options: string[]; recommended: number };

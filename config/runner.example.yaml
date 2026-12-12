@@ -152,6 +152,16 @@ merges:
   gap_minutes: 15        # between merges, unless the request says otherwise
   timeout_minutes: 90    # stop the queue when a check or CI stays pending this long
 
+# Disk pruning (D-89): a closed task's workspace (its clones) and home go once the task has stayed closed
+# this long, with no comment or job since; reopened later, it clones afresh and starts a new session.
+# Pushed work is on GitHub; anything never pushed goes with the workspace. Cache clones no task has used
+# for cache_days go too. Checked every interval_hours.
+prune:
+  enabled: true
+  workspace_days: 7
+  cache_days: 30
+  interval_hours: 6
+
 # Automation (docs/design/automation.md, D-71 to D-75): the crew acting without being asked. Off unless you
 # turn it on here or on the board's Settings page, which wins once you change it there. Each part is on with
 # the switch unless set false. The blocks below tune each part.

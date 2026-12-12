@@ -7,6 +7,8 @@
 //   pennyworth pr [<org/repo> <branch>]... [--title <title>] [--body-file <file>]
 //                                                       push, and open a draft PR for each
 //   pennyworth merge <PR link>... [--gap <minutes>]     merge PRs one at a time, after this turn
+//   pennyworth approve <PR link>...                     approve PRs now (roles given it)
+//   pennyworth ready <PR link>...                       take draft PRs out of draft now (roles given it)
 //   pennyworth repo <org/name>                          clone another repository into the workspace
 //   pennyworth engine <claude|codex|openrouter> [model] run this request again on another engine/model
 //   pennyworth primer [<Primer link>]                   publish .pennyworth/primer.md on Primer after runs (a new
@@ -28,7 +30,7 @@
 //   pennyworth memory <words> | #<id>                   search memories and past tasks
 import { readFileSync } from "node:fs";
 
-const usage = `usage: pennyworth status | push [<org/repo> <branch>]... | pr [<org/repo> <branch>]... [--title <title>] [--body-file <file>] | merge <PR link>... [--gap <minutes>] | repo <org/name> | engine <claude|codex|openrouter> [model] | primer [<Primer link>] | pass <name> | ask "<question>" [--option <text>]... [--recommend <n>] | later <when> <what to check> | share <file>... | aws [--account <name>] <service> <operation> [options] | reset | cleanup | task <PEN-N> | tasks [<words>] [--agent <name>] | remember <global|self|Name> <rule|fact|lesson|playbook> <text> | propose <global|self|Name> <rule|fact|lesson|playbook> <text> --why <reason> | memory <words>`;
+const usage = `usage: pennyworth status | push [<org/repo> <branch>]... | pr [<org/repo> <branch>]... [--title <title>] [--body-file <file>] | merge <PR link>... [--gap <minutes>] | approve <PR link>... | ready <PR link>... | repo <org/name> | engine <claude|codex|openrouter> [model] | primer [<Primer link>] | pass <name> | ask "<question>" [--option <text>]... [--recommend <n>] | later <when> <what to check> | share <file>... | aws [--account <name>] <service> <operation> [options] | reset | cleanup | task <PEN-N> | tasks [<words>] [--agent <name>] | remember <global|self|Name> <rule|fact|lesson|playbook> <text> | propose <global|self|Name> <rule|fact|lesson|playbook> <text> --why <reason> | memory <words>`;
 const MEMORY_COMMANDS = ["remember", "propose", "memory"];
 const [command, ...rest] = process.argv.slice(2);
 const fail = (msg, code = 1) => {
@@ -40,7 +42,7 @@ if (!command || ["help", "-h", "--help"].includes(command) || rest.some((w) => w
   console.log(usage);
   process.exit(0);
 }
-if (!["status", "push", "pr", "merge", "repo", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", ...MEMORY_COMMANDS].includes(command)) fail(usage, 2);
+if (!["status", "push", "pr", "merge", "approve", "ready", "repo", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", ...MEMORY_COMMANDS].includes(command)) fail(usage, 2);
 if (!process.env.PENNYWORTH_REPO_URL) fail("only available inside a task run", 2);
 
 // aws: everything after the account is the AWS CLI's own arguments, passed on as they are.
@@ -106,6 +108,9 @@ if (command === "aws") {
 } else if (command === "merge") {
   if (!words.length) fail("name the pull requests to merge, in order", 2);
   body = { prs: words, gap: flags.gap === undefined ? undefined : Number(flags.gap) };
+} else if (command === "approve" || command === "ready") {
+  if (!words.length) fail(`name the pull requests to ${command === "approve" ? "approve" : "mark ready for review"}`, 2);
+  body = { prs: words };
 } else if (command === "push" || command === "pr") {
   if (words.length % 2) fail("name branches as <org/repo> <branch> pairs", 2);
   const branches = [];

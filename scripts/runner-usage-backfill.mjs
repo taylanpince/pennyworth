@@ -36,7 +36,7 @@ async function taskInfo(issueId) {
   if (!pc) return undefined;
   if (!tasks.has(issueId)) {
     const [issue, comments] = await Promise.all([pc.issue(issueId).catch(() => undefined), pc.comments(issueId).catch(() => [])]);
-    const own = comments.filter((c) => c.authorType === "user" && !c.authorAgentId && !c.body?.includes(RUNNER_MARKER) && !c.body?.includes("<!-- pennyworth-reply -->"));
+    const own = comments.filter((c) => c.authorType === "user" && !c.authorAgentId && !c.body?.includes(RUNNER_MARKER) && !c.body?.includes("<!-- pennyworth-reply -->") && !/<!-- pennyworth-cli:[0-9a-f]{16} -->/.test(c.body ?? ""));
     tasks.set(issueId, { agentId: issue?.assigneeAgentId ?? null, comments: own });
   }
   return tasks.get(issueId);

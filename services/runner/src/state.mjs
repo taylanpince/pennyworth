@@ -10,6 +10,7 @@ export class State {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(dir, "state.sqlite"));
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS tasks (
         issue_id    TEXT PRIMARY KEY,
@@ -87,6 +88,11 @@ export class State {
     const row = this.db.prepare("SELECT * FROM tasks WHERE issue_id = ?").get(issueId);
     if (!row) return undefined;
     return { ...row, engine: row.engine_json ? JSON.parse(row.engine_json) : undefined, shells: row.shells_json ? JSON.parse(row.shells_json) : undefined };
+  }
+
+  /** Every task the runner has seen, for pruning closed tasks' workspaces (D-89). */
+  tasks() {
+    return this.db.prepare("SELECT issue_id, identifier, workspace, updated_at FROM tasks WHERE workspace IS NOT NULL").all();
   }
 
   ensureTask(issueId, identifier) {

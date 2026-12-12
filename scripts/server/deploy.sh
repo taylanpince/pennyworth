@@ -67,6 +67,13 @@ apply() { # from to: bring what runs here from one commit to the other
   if grep -q '^services/ops-mcp/package-lock.json' <<< "$diff"; then
     npm ci --prefix services/ops-mcp --no-audit --no-fund --loglevel=error || return 1
   fi
+  # Tokens between our own containers, new in a commit: made here like bootstrap.sh does, so a new service
+  # needs no one on the server. Only random bearer tokens, never a sign-in.
+  local secrets t
+  secrets="$(set -a; . ./.env; printf '%s' "$PENNYWORTH_SECRETS_DIR")"
+  for t in calendar_mcp_token calendar_gate_token; do
+    [ -s "$secrets/$t" ] || (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$secrets/$t") || return 1
+  done
   docker compose up -d --build --quiet-pull || return 1
   if grep -qE '^(config/paperclip\.example\.yaml|config/agents/|scripts/paperclip-setup\.mjs)' <<< "$diff"; then
     node scripts/paperclip-setup.mjs < /dev/null || return 1

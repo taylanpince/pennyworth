@@ -186,6 +186,11 @@ case "$mode" in
     {
       stage "$cache/stage"
       restic backup --host "$backup_name" --tag "$backup_name" --json --quiet "$cache/stage" | tail -1 > "$cache/summary.json"
+      # Paperclip's own dumps (D-89): a snapshot holds the newest now, so keep only the last day
+      # here. The newest one always stays, whatever its age.
+      ls -1t "$instance"/data/backups/paperclip-*.sql.gz 2>/dev/null | tail -n +2 | while read -r old; do
+        [ $(( ($(date +%s) - $(mtime "$old")) / 3600 )) -ge 24 ] && rm -f -- "$old"
+      done || true
       if due prune 86400; then
         restic forget --host "$backup_name" --tag "$backup_name" --prune \
           --keep-hourly 48 --keep-daily 30 --keep-weekly 26 --keep-monthly 24

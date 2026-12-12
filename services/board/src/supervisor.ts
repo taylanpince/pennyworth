@@ -72,7 +72,8 @@ export function supervisorRefusal({ issue, bucket, agentName, assignees, parts, 
 /** Where a task came from: a source marker's kind (slack, telegram, email, meeting, primer…), the user, or an agent. */
 export function sourceOf(issue: Issue): string {
   const m = /<!-- (?:source:)+([a-z]+)/.exec(issue.description ?? "");
-  return m ? m[1]! : issue.createdByAgentId ? "agent" : "you";
+  // A task a CLI wrote (D-91) is a local agent's, not the user's own words.
+  return m ? m[1]! : issue.createdByAgentId ? "agent" : /<!-- pennyworth-cli:[0-9a-f]{16} -->/.test(issue.description ?? "") ? "local agent" : "you";
 }
 
 const DAY = 24 * HOUR;

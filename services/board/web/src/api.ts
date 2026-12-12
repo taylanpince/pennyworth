@@ -41,8 +41,18 @@ export interface Session {
 export interface Device {
   id: string;
   device: string;
+  /** A paired browser, or a CLI token (`penny`, D-91). */
+  kind: "device" | "cli";
   createdAt: string;
   lastSeen: string;
+}
+
+/** A CLI's sign-in waiting for the user's answer (D-91). */
+export interface CliLogin {
+  device: string;
+  createdAt: string;
+  expiresAt: string;
+  state: "pending" | "approved" | "denied" | "issued";
 }
 
 export const api = {
@@ -51,6 +61,8 @@ export const api = {
   pairing: () => call<{ url: string; base: string; code: string; expiresAt: string }>("POST", "/api/pairing", {}),
   devices: () => call<Device[]>("GET", "/api/devices"),
   revokeDevice: (id: string) => call("DELETE", `/api/devices/${id}`),
+  cliLogin: (code: string) => call<CliLogin>("GET", `/api/cli/login/${encodeURIComponent(code)}`),
+  answerCliLogin: (code: string, approve: boolean) => call<{ ok: true }>("POST", `/api/cli/login/${encodeURIComponent(code)}/${approve ? "approve" : "deny"}`, {}),
   board: () => call<Board>("GET", "/api/board"),
   agents: () => call<Agents>("GET", "/api/agents"),
   issue: (ref: string) => call<IssueView>("GET", `/api/issues/${encodeURIComponent(ref)}`),
@@ -82,6 +94,9 @@ export const api = {
   checkConnections: () => call<Connections>("POST", "/api/connections/check", {}),
   removeJiraAccount: (id: string) => call<{ ok: true }>("DELETE", `/api/connections/jira/accounts/${id}`),
   signIn: (provider: string) => call<{ session: SignInSession | null; runnerOnline: boolean }>("GET", `/api/connections/signin/${provider}`),
+  /** A provider's sign-in, finished by pasting the address it sends the browser back to (D-92). */
+  startPasteSignIn: (provider: string) => call<{ url: string }>("POST", `/api/connections/${provider}/start`, {}),
+  finishPasteSignIn: (provider: string, callback: string) => call<unknown>("POST", `/api/connections/${provider}/finish`, { callback }),
   startSignIn: (provider: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}`, {}),
   answerSignIn: (provider: string, text: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}/input`, { text }),
   cancelSignIn: (provider: string) => call<{ session: SignInSession | null }>("POST", `/api/connections/signin/${provider}/cancel`, {}),
