@@ -188,9 +188,14 @@ export function drivers(cfg, deps = {}) {
       read(out) {
         const token = lastMatch(out, /sk-ant-oat01-[A-Za-z0-9_-]{20,}/)?.[0];
         if (token && cfg.claudeAuth !== "login") return { token };
+        // Newer Claude Code prints an opaque query instead of OAuth parameters.
+        // Wait for the delimiter so a split stdout chunk can't publish a partial link.
+        const url =
+          lastMatch(out, /https:\/\/claude\.ai\/oauth\/authorize\?[A-Za-z0-9_-]{20,256}(?=\s)/)?.[0] ??
+          lastMatch(out, /https:\/\/claude\.(?:com|ai)\/[^\s"'\x07\x1b]*oauth\/authorize\?[^\s"'\x07\x1b]*redirect_uri=https%3A%2F%2Fplatform\.claude\.com[^\s"'\x07\x1b]*/)?.[0];
         return {
-          url: lastMatch(out, /https:\/\/claude\.(?:com|ai)\/[^\s"'\x07\x1b]*oauth\/authorize\?[^\s"'\x07\x1b]*redirect_uri=https%3A%2F%2Fplatform\.claude\.com[^\s"'\x07\x1b]*/)?.[0],
-          prompt: /paste\s*code/i.test(out) ? { label: "The code Claude shows after you approve", secret: false } : undefined,
+          url,
+          prompt: url && /paste\s*code/i.test(out) ? { label: "The code Claude shows after you approve", secret: false } : undefined,
           error: /invalid code|oauth error|failed to exchange|login failed/i.test(out) ? "Claude didn't accept the code. Start again." : undefined,
         };
       },
