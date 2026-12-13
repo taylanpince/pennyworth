@@ -14,7 +14,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import pino from "pino";
 import { z } from "zod";
-import { allowedTools, DEFAULT_ALLOWLIST, isAllowed, readOnly } from "./policy.js";
+import { EmbeddedStore, MissingEmbeddedError, restoreEmbedded, stripResult } from "./embedded.js";
+import { allowedTools, DEFAULT_ALLOWLIST, isAllowed, PUBLISH_TOOLS, readOnly } from "./policy.js";
 import { SignIn, SignInError } from "./signin.js";
 import { PrimerAuthError, TokenStore } from "./tokens.js";
 
@@ -34,6 +35,11 @@ const inboundToken = tokenFile && existsSync(tokenFile) ? readFileSync(tokenFile
 // publishing tools on /mcp. Without it, /mcp/read is off.
 const readTokenFile = process.env.MCP_READ_TOKEN_FILE;
 const readToken = readTokenFile && existsSync(readTokenFile) ? readFileSync(readTokenFile, "utf8").trim() : undefined;
+
+// Embedded files (base64 images in HTML documents) leave reads as placeholders and come back on
+// publishing (D-96): one document's images once pinned Paperclip for 15 minutes.
+const embedded = new EmbeddedStore(process.env.PRIMER_EMBEDDED_DIR);
+if (embedded.problem) log.warn({ err: embedded.problem }, "embedded files kept in memory only: a publish after a restart needs the document read again");
 
 let upstream: { client: Client; tools: Tool[]; at: number } | undefined;
 
@@ -97,11 +103,17 @@ function buildServer(exposed: Set<string>): Server {
       log.warn({ tool: name }, "refused non-allowlisted Primer tool");
       return { isError: true, content: [{ type: "text", text: `Tool ${name} is not available through Pennyworth.` }] };
     }
+    const publish = PUBLISH_TOOLS.includes(name);
     try {
-      const res = await withUpstream((u) => u.client.callTool({ name, arguments: req.params.arguments ?? {} }));
-      if (name === "primer_create_document" || name === "primer_add_version") log.info({ tool: name, error: Boolean(res.isError) }, "Primer publish");
-      return res as never;
+      const args = publish ? restoreEmbedded(req.params.arguments ?? {}, embedded) : (req.params.arguments ?? {});
+      const res = await withUpstream((u) => u.client.callTool({ name, arguments: args }));
+      if (publish) log.info({ tool: name, error: Boolean(res.isError) }, "Primer publish");
+      return (publish ? res : stripResult(res, embedded)) as never;
     } catch (err) {
+      if (err instanceof MissingEmbeddedError) {
+        log.warn({ tool: name, missing: err.ids.length }, "refused a publish with unknown embedded files");
+        return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "embedded_files_unknown", detail: err.message }) }] };
+      }
       const auth = err instanceof PrimerAuthError;
       log.warn({ tool: name, err: String(err).slice(0, 300) }, "Primer tool failed");
       return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: auth ? "primer_auth_unavailable" : "primer_error", detail: String((err as Error).message).slice(0, 300) }) }] };

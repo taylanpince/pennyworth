@@ -100,7 +100,7 @@ grep -q 'names: \[\]' "$config_dir/system.yaml" && say "edit self.names/self.ema
 
 echo "Data"
 data="${PENNYWORTH_DATA_DIR:-./data}"
-mkdir -p "$data/paperclip" "$data/ops-mcp" "$data/board"
+mkdir -p "$data/paperclip" "$data/ops-mcp" "$data/board" "$data/primer-mcp"
 mkdir -p "$PENNYWORTH_SECRETS_DIR/whatsapp"
 chmod 0700 "$PENNYWORTH_SECRETS_DIR/whatsapp"
 umask 022
