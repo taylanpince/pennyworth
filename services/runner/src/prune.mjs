@@ -42,8 +42,16 @@ export async function pruneWorkspaces({ cfg, tasks, issue, busy = () => false, f
     }
     if (!workspaceExpired(current, task, { days, now })) continue;
     if (busy(task.issue_id)) continue; // a job may have started while Paperclip answered
-    rmSync(task.workspace, { recursive: true, force: true });
-    rmSync(homeOf(cfg, task.workspace), { recursive: true, force: true });
+    try {
+      rmSync(task.workspace, { recursive: true, force: true });
+      rmSync(homeOf(cfg, task.workspace), { recursive: true, force: true });
+    } catch (err) {
+      // Files the user can't delete (a job's container wrote them as root) keep this one, part removed, and
+      // only this one: the next pass tries again, and the rest still go. A session can't resume in it.
+      forget(task.issue_id);
+      log("prune: couldn't remove a closed task's workspace, kept it", { issue: task.identifier, err: String(err.message ?? err).slice(0, 200) });
+      continue;
+    }
     forget(task.issue_id);
     removed.push(task.identifier);
     log("prune: removed a closed task's workspace", { issue: task.identifier, status: current.status });
@@ -78,7 +86,12 @@ export function pruneCache({ workDir, days, now = Date.now(), log = () => {} }) 
       const path = join(orgDir, repo.name);
       const used = lastUsed(path);
       if (!used || now - used <= days * DAY) continue;
-      rmSync(path, { recursive: true, force: true });
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch (err) {
+        log("prune: couldn't remove a cache clone, kept it", { repo: `${org.name}/${repo.name}`, err: String(err.message ?? err).slice(0, 200) });
+        continue;
+      }
       removed.push(`${org.name}/${repo.name}`);
       log("prune: removed an unused cache clone", { repo: `${org.name}/${repo.name}`, days: Math.floor((now - used) / DAY) });
     }

@@ -18,6 +18,16 @@ test("real Codex parses the CAD configuration with no incomplete MCP entries", {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("permission profiles keep parent denials without redundant child mounts", () => {
+  const cfg = { primerEnabled: false, aws: { hidden: ["/private/secrets/aws"] }, jobHidden: ["/private/secrets", "/private/secrets-other"], sandbox: { credential_isolation: "permissions" } };
+  const { argv } = buildCommand({ cfg, engine: { kind: "codex" }, worktree: "/work", lastMessageFile: "/work/reply" });
+  const profile = argv.find((arg) => arg.startsWith("permissions.pennyworth-job="));
+  assert.ok(profile.includes('"/private/secrets"="deny"'));
+  assert.ok(profile.includes('"/private/secrets-other"="deny"'));
+  assert.ok(!profile.includes('"/private/secrets/aws"'));
+  assert.throws(() => buildCommand({ cfg, engine: { kind: "codex" }, worktree: "/private/secrets/aws", lastMessageFile: "/work/reply" }), /overlaps a hidden credential/);
+});
+
 test("Codex permission preflight fails closed and cleans up without exposing command output", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pw-permission-check-"));
   const cfg = { devshells: { flake: "" }, sandbox: { credential_isolation: "permissions" } };
@@ -51,7 +61,7 @@ test("single sandbox starts, hides credentials and confines writes on this host"
     mkdirSync(work); mkdirSync(hidden);
     writeFileSync(join(hidden, "key"), "fake credential");
     writeFileSync(join(dir, "token"), "fake token");
-    const cfg = { claudeTokenFile: join(dir, "token"), claudeConfigDir: join(dir, "claude"), aws: { hidden: [hidden] }, sandbox: { credential_isolation: "permissions" } };
+    const cfg = { claudeTokenFile: join(dir, "token"), claudeConfigDir: join(dir, "claude"), aws: { hidden: [join(hidden, "missing-aws-home")] }, jobHidden: [hidden], sandbox: { credential_isolation: "permissions" } };
     const { argv } = buildCommand({ cfg, engine: { kind: "claude" }, worktree: work });
     const probe = `import {readFileSync,writeFileSync} from 'node:fs';
       let blocked=0;

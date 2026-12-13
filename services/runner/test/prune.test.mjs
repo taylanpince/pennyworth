@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -58,6 +58,40 @@ describe("disk pruning (D-89)", () => {
     assert.equal(existsSync(join(cfg.stateDir, "homes", "PEN-1")), false);
     for (const t of tasks.slice(1, 4)) assert.equal(existsSync(t.workspace), true, t.identifier);
     assert.equal(existsSync(join(cfg.stateDir, "homes", "PEN-4")), true);
+  });
+
+  it("skips a workspace it can't remove and goes on with the rest", async () => {
+    // A job's container can leave files only root may delete (a __pycache__ from `docker compose run`):
+    // that one workspace stays, and every other closed task's still goes, pass after pass.
+    const dir = mkdtempSync(join(tmpdir(), "prune-"));
+    const cfg = { stateDir: join(dir, "state") };
+    const make = (id) => {
+      const workspace = join(dir, "tasks", id);
+      mkdirSync(join(workspace, "repo", ".git"), { recursive: true });
+      mkdirSync(join(cfg.stateDir, "homes", id), { recursive: true });
+      return { issue_id: id, identifier: id, workspace, updated_at: ago(30) };
+    };
+    const tasks = ["PEN-1", "PEN-2"].map(make);
+    const locked = join(tasks[0].workspace, "repo", "__pycache__");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "x.pyc"), "");
+    chmodSync(locked, 0o555);
+    const logged = [];
+    try {
+      const removed = await pruneWorkspaces({
+        cfg,
+        tasks,
+        issue: async () => ({ status: "done", completedAt: ago(20), updatedAt: ago(20) }),
+        days: 14,
+        now,
+        log: (msg, fields) => logged.push({ msg, ...fields }),
+      });
+      assert.deepEqual(removed, ["PEN-2"]);
+      assert.equal(existsSync(tasks[1].workspace), false);
+      assert.ok(logged.some((l) => l.issue === "PEN-1" && /couldn't remove/.test(l.msg)), JSON.stringify(logged));
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   });
 
   it("removes cache clones nothing has fetched for the period", () => {
