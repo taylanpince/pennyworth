@@ -14,8 +14,12 @@
 #   PENNYWORTH_UID          default 1000, PUID in .env
 #   PENNYWORTH_REPO         the checkout (default /home/<user>/pennyworth)
 #   PENNYWORTH_TRANSCRIPTS  the transcripts folder (default /home/<user>/Documents/transcripts)
+#   PENNYWORTH_SSH_FROM     a network also allowed to SSH in, e.g. a home server's LAN 192.168.7.0/24
+#                           (default none: the tailnet only)
 #
-# The user gets no sudo: the runner and every job run as it. /home is never unlocked at boot
+# The user gets no sudo: the runner and every job run as it. Root keeps SSH by key, and the
+# user's sudo is only taken once that works (a machine of your own may come with no other way
+# in). /home is never unlocked at boot
 # (pennyworth-unlock does it), and Docker and the user's services require it, so nothing ever
 # starts on an empty home.
 set -euo pipefail
@@ -34,6 +38,7 @@ tz="${PENNYWORTH_TZ:-UTC}"
 uid="${PENNYWORTH_UID:-1000}"
 repo="${PENNYWORTH_REPO:-/home/$user/pennyworth}"
 transcripts="${PENNYWORTH_TRANSCRIPTS:-/home/$user/Documents/transcripts}"
+ssh_from="${PENNYWORTH_SSH_FROM:-}"
 # Public SSH stays open until Tailscale is up; then run with PUBLIC_SSH=0.
 public_ssh="${PUBLIC_SSH:-1}"
 # The tools the units run with: node 24, restic and gh from nixpkgs, as on the laptop.
@@ -67,10 +72,11 @@ system() {
     ca-certificates curl gnupg git rsync sqlite3 jq xz-utils cryptsetup ufw apparmor apparmor-utils \
     unattended-upgrades syncthing git-lfs htop tmux
   mkdir -p "$(dirname "$conf")"
-  for k in PENNYWORTH_USER PENNYWORTH_SSH_KEY PENNYWORTH_TZ PENNYWORTH_UID PENNYWORTH_REPO PENNYWORTH_TRANSCRIPTS; do
+  for k in PENNYWORTH_USER PENNYWORTH_SSH_KEY PENNYWORTH_TZ PENNYWORTH_UID PENNYWORTH_REPO PENNYWORTH_TRANSCRIPTS PENNYWORTH_SSH_FROM; do
     case "$k" in
       PENNYWORTH_USER) v="$user" ;; PENNYWORTH_SSH_KEY) v="$ssh_key" ;; PENNYWORTH_TZ) v="$tz" ;;
       PENNYWORTH_UID) v="$uid" ;; PENNYWORTH_REPO) v="$repo" ;; PENNYWORTH_TRANSCRIPTS) v="$transcripts" ;;
+      PENNYWORTH_SSH_FROM) v="$ssh_from" ;;
     esac
     printf '%s=%q\n' "$k" "$v"
   done > "$conf"
@@ -112,9 +118,13 @@ EOF
   if ! id "$user" >/dev/null 2>&1; then
     useradd --uid "$uid" --gid users --groups docker --no-create-home --home-dir "/home/$user" --shell /bin/bash "$user"
   fi
+  # An installer's first account has a group of its own; containers run as $uid:100 (PGID).
+  local old_gid; old_gid="$(id -g "$user")"
+  if [ "$old_gid" != 100 ]; then
+    usermod -g users "$user"
+    [ -d "/home/$user" ] && chown -R -h --from=":$old_gid" ":users" "/home/$user"
+  fi
   usermod -aG docker "$user"
-  gpasswd -d "$user" sudo >/dev/null 2>&1 || true
-  passwd -l "$user" >/dev/null
   loginctl enable-linger "$user"
 
   say "SSH: keys only; $user's key outside /home, so it works while /home is locked"
@@ -133,12 +143,29 @@ EOF
   sshd -t
   systemctl reload ssh
 
+  say "$user's sudo goes, once root can still log in by key"
+  # sshd takes a setting's first value, so an installer's 00-*.conf "PermitRootLogin no" wins over
+  # ours: check what sshd will do, or this would leave a machine with no way to root but its console.
+  if [ -s /root/.ssh/authorized_keys ] && [ "$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 | awk '$1 == "permitrootlogin" { print $2 }')" != no ]; then
+    gpasswd -d "$user" sudo >/dev/null 2>&1 || true
+    passwd -l "$user" >/dev/null
+  else
+    echo "error: root can't log in by SSH key (no /root/.ssh/authorized_keys, or PermitRootLogin no in /etc/ssh/sshd_config.d)." >&2
+    echo "       Fix that and run again; $user keeps sudo until then." >&2
+    exit 1
+  fi
+
   say "Firewall: nothing in but the tailnet (and SSH until Tailscale is up)"
   ufw --force default deny incoming
   ufw --force default allow outgoing
   ufw allow in on tailscale0
   ufw allow 41641/udp
-  if [ "$public_ssh" = 1 ]; then ufw allow 22/tcp; else ufw --force delete allow 22/tcp >/dev/null 2>&1 || true; fi
+  # Ubuntu's installer may have added its own "OpenSSH from anywhere" rule.
+  if [ "$public_ssh" = 1 ]; then ufw allow 22/tcp; else
+    ufw --force delete allow 22/tcp >/dev/null 2>&1 || true
+    ufw --force delete allow OpenSSH >/dev/null 2>&1 || true
+  fi
+  [ -z "$ssh_from" ] || ufw allow proto tcp from "$ssh_from" to any port 22
   ufw --force enable
 
   say "Nix (package manager only; the runner's devshells come from ~/config/nixos)"
