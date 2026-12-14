@@ -23,12 +23,12 @@ export class GoogleAuth {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 20_000): Promise<T> {
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.token}`, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const data = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) throw new GoogleAuthFailed(data.error ?? `google-workspace-mcp answered ${res.status}`);
@@ -59,6 +59,12 @@ export class GoogleAuth {
 
   start(account: string, redirectUri: string, allowNew = false) {
     return this.call<{ url: string }>("POST", "/auth/start", { account, redirect_uri: redirectUri, ...(allowNew ? { allow_new: true } : {}) });
+  }
+
+  /** One attachment of a Gmail message, by MIME part (gmail_attachment_to_task). Name and type are Gmail's. */
+  async gmailAttachment(input: { message_id: string; part: string; account?: string }) {
+    const r = await this.call<{ account: string; name: string; type: string; size: number; data: string }>("POST", "/gmail/attachment", input, 90_000);
+    return { account: r.account, name: r.name, type: r.type, data: Buffer.from(r.data, "base64") };
   }
 
   async finish(state: string, code: string) {

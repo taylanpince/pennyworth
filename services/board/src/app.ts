@@ -12,7 +12,7 @@ import { CLI_REFUSED_FIELDS, cliMayWrite } from "./cli.js";
 import { AddAgentSchema, AssignSubtasksSchema, BadRequest, CreateSchema, MAX_SUBTASKS, ParentSchema, SubtaskSchema, EFFORTS, ENGINE_ADAPTER, type Engine, HandOverSchema, PassSchema, RUNNER_MARKER, UpdateSchema, CLI_WAKE, cliMarker, cliText, notUsersWords, assignees, buildBoard, commentView, displayText, executorOf, type Executor, paperclipUpdate, replyTarget, toCard, type Assignee } from "./board.js";
 import { FOR_OTHERS, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, isSubtask, mentionedAgents, partsToClose, subtaskCount, summaryOf, type DeliveredFrom } from "./crew.js";
 import { inNetworks } from "./config.js";
-import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
+import { GmailAttachmentSchema, INLINE_TYPES, MAX_FILE_BYTES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { memoryRoutes } from "./memoryapi.js";
 import { statsRoutes } from "./statsapi.js";
@@ -507,19 +507,54 @@ export function createApp(opts: AppOptions): Server {
     const input = parse(UploadSchema, body);
     const data = decode(input.data);
     if (typeof data === "string") throw new BadRequest(data);
-    const name = safeName(input.name);
-    const type = fileType(input.type, name);
-    await pc.addAttachment(issue.id, name, type, data);
-    log.info({ issue: issue.identifier, type, bytes: data.length }, "file attached");
-    if (isPdf(type, name)) {
-      const text = await pdfText(data);
-      if (!text) log.warn({ issue: issue.identifier }, "no text in an attached PDF");
-      else
-        await pc
-          .addAttachment(issue.id, `${name}.txt`, "text/plain", Buffer.from(text, "utf8"))
-          .catch((err) => log.warn({ err: String(err.message ?? err).slice(0, 300), issue: issue.identifier }, "couldn't attach a PDF's text"));
-    }
+    await storeFile(issue, safeName(input.name), input.type, data);
     return issueView(issue.id);
+  }
+
+  /** Puts a file on a task; a PDF also gets its text as `<name>.txt`. Returns the file and its text version. */
+  async function storeFile(issue: { id: string; identifier: string }, name: string, givenType: string, data: Buffer) {
+    const type = fileType(givenType, name);
+    const file = await pc.addAttachment(issue.id, name, type, data);
+    log.info({ issue: issue.identifier, type, bytes: data.length }, "file attached");
+    let text: string | undefined;
+    if (isPdf(type, name)) {
+      const content = await pdfText(data);
+      if (!content) log.warn({ issue: issue.identifier }, "no text in an attached PDF");
+      else
+        text = await pc
+          .addAttachment(issue.id, `${name}.txt`, "text/plain", Buffer.from(content, "utf8"))
+          .then((a) => a.id)
+          .catch((err) => void log.warn({ err: String(err.message ?? err).slice(0, 300), issue: issue.identifier }, "couldn't attach a PDF's text"));
+    }
+    return { file, type, text };
+  }
+
+  /**
+   * An email's attachment onto an agent's part of a task (gmail_attachment_to_task): google-workspace-mcp
+   * reads it from Gmail, the board attaches it, so the file never passes through the agent (D-96).
+   * The tasks bridge checks the part is the calling agent's own.
+   */
+  async function gmailAttachment(ref: string, body: unknown) {
+    if (!opts.google) throw new HttpError(503, "Gmail isn't connected to the board (google_auth_token)");
+    const input = parse(GmailAttachmentSchema, body);
+    const { issue } = await ownIssue(ref);
+    if (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") throw new HttpError(403, "only an agent's open part of a task takes email attachments");
+    let got;
+    try {
+      got = await opts.google.gmailAttachment(input);
+    } catch (err) {
+      throw new HttpError(err instanceof GoogleAuthFailed ? 422 : 502, `Gmail: ${String((err as Error).message).slice(0, 300)}`);
+    }
+    if (got.data.length > MAX_FILE_BYTES) throw new HttpError(422, "the attachment is larger than 10 MB");
+    const name = safeName(got.name);
+    const list = await pc.attachments(issue.id);
+    const same = list.find((a) => a.originalFilename === name && a.byteSize === got.data.length);
+    if (same) {
+      const text = list.find((a) => a.originalFilename === `${name}.txt`);
+      return { file: same.id, name, type: same.contentType, size: same.byteSize, account: got.account, already: true, ...(text ? { text_version: text.id } : {}) };
+    }
+    const { file, type, text } = await storeFile(issue, name, got.type, got.data);
+    return { file: file.id, name, type, size: got.data.length, account: got.account, ...(text ? { text_version: text } : {}) };
   }
 
   /** A task's file, for the user: downloaded, except plain images, which open in the browser. */
@@ -609,6 +644,7 @@ export function createApp(opts: AppOptions): Server {
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/schedule$/, handle: async (m, body) => schedule(decodeURIComponent(m[1]!), body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body) => recurringChange(decodeURIComponent(m[1]!), body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body) => merge(decodeURIComponent(m[1]!), body) },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/gmail-attachment$/, handle: async (m, body) => gmailAttachment(decodeURIComponent(m[1]!), body) },
     {
       method: "POST",
       path: /^\/internal\/recurring\/claim$/,

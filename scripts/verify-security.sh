@@ -247,6 +247,10 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # The Writer drafts too (D-60); never the scouts, which read untrusted messages unattended.
   bad_drafters="$(for w in $drafters; do case "$w" in assistant:|writer:) ;; *) printf '%s ' "$w" ;; esac; done)"
   [ -z "$bad_drafters" ] && pass "$a: Slack drafts disabled or limited to the Assistant and the Writer" || fail "$a: Slack drafts allowed for: $drafters"
+  # Email attachments onto a task (D-100): the Assistant and the Writer, who read Gmail already; never the scouts.
+  gatt="$(awk '/^  [a-z0-9-]+:$/{agent=$1} /gmail_attachment_to_task/{print agent}' "$a" | sort -u | tr '\n' ' ')"
+  bad_gatt="$(for w in $gatt; do case "$w" in assistant:|writer:) ;; *) printf '%s ' "$w" ;; esac; done)"
+  [ -z "$bad_gatt" ] && pass "$a: email attachments onto tasks limited to the Assistant and the Writer" || fail "$a: gmail_attachment_to_task given to: $gatt"
   # ClickHouse (D-57): production data for the Assistant only, never the scouts that read untrusted messages unattended.
   ch_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("clickhouse")).map(([k])=>k+": ").sort().join(""))' "$a")"
   { [ -z "$ch_agents" ] || [ "$ch_agents" = "assistant: " ]; } && pass "$a: ClickHouse is disabled or limited to the Assistant" || fail "$a: ClickHouse given to: $ch_agents"
@@ -279,6 +283,13 @@ grep -q '^    \.\.\.mem\.internal,$' services/board/src/app.ts && grep -q '^    
   && grep -q 'const gate = await rememberGate(pc, issue, input.comment);' services/board/src/memoryapi.ts && grep -q 'status: gate.ok ? "active" : "proposed",' services/board/src/memoryapi.ts \
   && grep -q 'memoryScope = key && typeof me?.metadata?.persona?.name === "string" ? key : null;' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs && grep -q 'scope: await crewMemoryScope()' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs \
   && pass "board: agents' memory routes are internal-only, a remember is active only through the gate, and scopes come from code" || fail "board: memory routes, the remember gate or the bridge's scope changed"
+# Email attachments (D-100): google-workspace-mcp reads them for the board alone (its token, not the MCP's), with Gmail's
+# messages.get and attachments.get only, and the bridge asks for the agent's own part.
+grep -qF 'if (url.pathname === "/gmail/attachment") {' services/google-workspace-mcp/src/main.ts \
+  && [ "$(sed -n '/if (url.pathname === "\/gmail\/attachment") {/,/^  }/p' services/google-workspace-mcp/src/main.ts | grep -c 'authorized(req, authToken)')" = 1 ] \
+  && ! grep -nE 'method: *"(POST|PUT|PATCH|DELETE)"' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/accounts.ts >/dev/null \
+  && grep -qF 'if (!(await isOwnPart(current))) throw new Error("email attachments can only be put on your own part' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs \
+  && pass "google-workspace-mcp: email attachments go to the board only, read-only; the bridge puts them on the agent's own part" || fail "google-workspace-mcp: the email attachment route or the bridge's check changed"
 # The session can do anything the account can: every request goes through the guard, which allows reads only (D-37).
 grep -q 'guard(client, allowed' services/telegram-mcp/src/reader.ts && grep -q 'readingClient(' services/telegram-mcp/src/main.ts \
   && pass "telegram-mcp: the reading client is wrapped in the request guard" || fail "telegram-mcp: request guard not wired in"

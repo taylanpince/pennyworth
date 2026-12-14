@@ -56,6 +56,15 @@ const BY_EXTENSION: Record<string, string> = {
   heic: "image/heic",
 };
 
+/** gmail_attachment_to_task's request: a message and an attachment's MIME part, from gmail_read_thread. */
+export const GmailAttachmentSchema = z
+  .object({
+    message_id: z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),
+    part: z.string().regex(/^\d+(\.\d+){0,9}$/),
+    account: z.string().trim().max(320).optional(),
+  })
+  .strict();
+
 export const isPdf = (type: string, name: string) => type === "application/pdf" || /\.pdf$/i.test(name);
 
 /** Decoded upload bytes, or an error message. */
