@@ -27,6 +27,7 @@ Sign in
 
 Read
   penny board [--bucket <b>|snoozed] [--query <text>]   the columns, or one
+  penny search <text>                                   every task, closed ones too (title and description)
   penny show <PEN-n> [--comments <n>|--all]              a task, its crew and conversation
   penny agents                                          what the crew is doing
 
@@ -295,6 +296,13 @@ export async function run(argv, { env = process.env, stdout = (s) => process.std
       const b = await api("GET", "/api/board");
       if (flags.json) return json(bucket === "snoozed" ? b.snoozed : bucket ? b.buckets[bucket] : b);
       return void stdout(renderBoard(b, { bucket, query: flags.query }));
+    }
+    case "search": {
+      const q = rest.join(" ").trim();
+      if (q.length < 2) throw new Usage("penny search <text>");
+      const r = await api("GET", `/api/search?q=${encodeURIComponent(q)}`);
+      if (flags.json) return json(r.tasks);
+      return void stdout(r.tasks.length ? r.tasks.map((c) => renderCard(c, new Map())).join("\n") : "No tasks match.");
     }
     case "show": {
       const i = await api("GET", `/api/issues/${ref(rest[0])}`);
