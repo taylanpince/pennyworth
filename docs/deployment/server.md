@@ -4,6 +4,7 @@ How a server install is put together (D-84). The steps to set one up are in the 
 
 ## What's where
 
+- **This install (D-97):** `atlas`, a PC at home with one NVMe and no disk encryption, so it starts on its own after a power cut and nothing below about LUKS and `pennyworth-unlock` applies to it. Its tailnet name is `pennyworth`; SSH is also open to the home LAN (`PENNYWORTH_SSH_FROM`).
 - **Disks:** on a dedicated server, two disks mirrored (Linux RAID1): `/boot`, `/` and `/home`. GRUB is on both disks, so either one can fail without losing anything.
 - **`/home` is LUKS**, labelled `pennyworth-home`, with no crypttab entry, and it's never unlocked at boot. It holds everything with secrets or state:
   - the checkout, with `data/`
@@ -55,6 +56,16 @@ How a server install is put together (D-84). The steps to set one up are in the 
 - `cutover` stops the old host in stages and moves the live state. The server needs the same user name, uid and paths as the old host.
 
 Two installs must never run at once: two runners race on one Paperclip, and Atlassian's rotating refresh tokens break the other install's sign-in. On a slow or tunnelled uplink (WARP throttled Tailscale to about 0.2 MB/s), pause the VPN for the copy.
+
+## Moving from one server to another (D-97)
+
+Both machines run the same setup, so the whole home moves, not a selection. As root on the new server, with a temporary key that root on the old one accepts, and the new one provisioned (`system`, `units`, no Pennyworth units enabled):
+
+1. `rsync -aHAX --numeric-ids root@<old>:/home/<user>/ /home/<user>/` while the old one runs.
+2. On the old one: stop `pennyworth-deploy.timer`, wait for no running job, `scripts/backup.sh --offsite`, stop the runner, transcripts, backup and Syncthing units and `docker compose down`, then disable those units.
+3. The same rsync again, and a frozen copy of the result on the new server.
+4. Swap the tailnet names (`tailscale set --hostname`), `tailscale serve --bg http://127.0.0.1:80` on the new one, `docker compose up -d --build`, enable the units, then `healthcheck.sh`, `verify-security.sh` and `backup.sh --verify`.
+5. Update clients that pin the old tailnet address, and remove the temporary key from both.
 
 ## Rollback
 
