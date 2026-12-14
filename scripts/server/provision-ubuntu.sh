@@ -244,7 +244,10 @@ home() {
 
 units() {
   local dir="/home/$user/.config/systemd/user"
-  mountpoint -q /home || { echo "error: unlock /home first" >&2; exit 1; }
+  # Only an encrypted /home (the `home` step) has to be unlocked; a plain install's /home is on the root disk.
+  if grep -q '^/dev/mapper/home ' /etc/fstab && ! mountpoint -q /home; then
+    echo "error: unlock /home first" >&2; exit 1
+  fi
   install -d -o "$user" -g users "/home/$user/.config" "/home/$user/.config/systemd" "$dir"
   local path="PATH=$profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"
   cat > "$dir/pennyworth-runner.service" <<EOF
