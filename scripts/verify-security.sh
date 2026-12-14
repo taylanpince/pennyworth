@@ -84,8 +84,11 @@ for c in $containers; do
       [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3123/mcp/read)" = "401" ] \
         && pass "primer-mcp: loopback endpoint requires the token" || fail "primer-mcp: loopback endpoint answers without the token"
       read_split primer 3123
-      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
-        && pass "primer-mcp: only its own token directory mounted" || fail "primer-mcp has unexpected mounts: $mounts"
+      # Its token directory, and its own data directory for embedded files (D-96); nothing else.
+      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] \
+        && [ "$(echo "$mounts" | tr ';' '\n' | grep -c '/data/primer-mcp|/data/primer-mcp|')" = "1" ] \
+        && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -v '/data/primer-mcp|/data/primer-mcp|' | grep -q . \
+        && pass "primer-mcp: only its own token and data directories mounted" || fail "primer-mcp has unexpected mounts: $mounts"
       ;;
     *glean-mcp*)
       [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8085/tcp":[{"HostIp":"127.0.0.1","HostPort":"3126"}]}' ] \
