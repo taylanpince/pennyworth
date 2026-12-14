@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Automated checks for the security acceptance criteria (SPECS.md §40) that can be
-# verified mechanically. Run with the stack up, or with --static (CI) for the repository checks only.
+# verified mechanically. Run with the stack up, or with --static (CI): then the containers' mounts,
+# ports and privileges are read from compose.yaml (`docker compose config`) instead of the running
+# containers, with the same rules, and only the checks that need a running service are skipped.
 set -uo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,28 +30,39 @@ read_split() { # service port
   rm -f "$list"
 }
 
+# Each container's shape, one line each, tab-separated: name, mounts (source|destination|writable;…),
+# port bindings (Docker's JSON), privileged, security options, dropped capabilities, network mode.
+# Live: from the running containers. --static: the same fields from compose.yaml, so CI runs the same
+# rules on a change before it reaches the server (until 2026-12-14 a deploy was the first place a new
+# mount failed them, and every later merge was rolled back with it).
+live=""
 if [ "${1:-}" = --static ]; then
-  # CI: no stack, so only the repository and capability checks below.
-  containers=""
+  shapes="$(docker compose -p "$project" --env-file .env.example -f compose.yaml -f compose.connections.yaml config --format json \
+    | node scripts/compose-shapes.mjs)" || { echo "couldn't read compose.yaml with docker compose config"; exit 1; }
 else
+  live=1
   containers="$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Names}}')"
   [ -n "$containers" ] || { echo "no running containers for project $project"; exit 1; }
+  # shellcheck disable=SC2086
+  shapes="$(docker inspect $containers --format '{{slice .Name 1}}{{"\t"}}{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}{{"\t"}}{{json .HostConfig.PortBindings}}{{"\t"}}{{.HostConfig.Privileged}}{{"\t"}}{{json .HostConfig.SecurityOpt}}{{"\t"}}{{json .HostConfig.CapDrop}}{{"\t"}}{{.HostConfig.NetworkMode}}')"
 fi
+# One published port's bindings: Docker's JSON (null if not published), or host:port pairs.
+port_of() { node -e 'const b=JSON.parse(process.argv[1])[process.argv[2]]??null; process.stdout.write(process.argv[3]==="pairs"?(b??[]).map(x=>x.HostIp+":"+x.HostPort).join(""):JSON.stringify(b))' "$ports" "$1" "${2:-json}"; }
 
-echo "Containers: ${containers:-none (--static)}"
-for c in $containers; do
-  mounts="$(docker inspect "$c" --format '{{range .Mounts}}{{.Source}}|{{.Destination}}|{{.RW}};{{end}}')"
+echo "Containers ($([ -n "$live" ] && echo running || echo "compose.yaml, --static")): $(cut -f1 <<< "$shapes" | tr '\n' ' ')"
+while IFS=$'\t' read -r c mounts ports privileged secopt capdrop netmode; do
+  [ -n "$c" ] || continue
   echo "$mounts" | grep -q 'docker.sock' && fail "$c mounts the Docker socket" || pass "$c: no Docker socket"
   echo "$mounts" | tr ';' '\n' | awk -F'|' -v h="$HOME" '$1==h || $1==h"/"' | grep -q . && fail "$c mounts \$HOME" || pass "$c: home directory not mounted"
-  [ "$(docker inspect "$c" --format '{{.HostConfig.Privileged}}')" = "false" ] && pass "$c: not privileged" || fail "$c is privileged"
-  docker inspect "$c" --format '{{json .HostConfig.SecurityOpt}}' | grep -q 'no-new-privileges' && pass "$c: no-new-privileges" || fail "$c lacks no-new-privileges"
-  docker inspect "$c" --format '{{json .HostConfig.CapDrop}}' | grep -q 'ALL' && pass "$c: all capabilities dropped" || fail "$c keeps capabilities"
-  [ "$(docker inspect "$c" --format '{{.HostConfig.NetworkMode}}')" != "host" ] && pass "$c: not host networking" || fail "$c uses host networking"
+  [ "$privileged" = "false" ] && pass "$c: not privileged" || fail "$c is privileged"
+  echo "$secopt" | grep -q 'no-new-privileges' && pass "$c: no-new-privileges" || fail "$c lacks no-new-privileges"
+  echo "$capdrop" | grep -q 'ALL' && pass "$c: all capabilities dropped" || fail "$c keeps capabilities"
+  [ "$netmode" != "host" ] && pass "$c: not host networking" || fail "$c uses host networking"
+  # From here on, a check that needs a running service (curl, docker exec) runs only on the live stack.
   case "$c" in
     *paperclip*)
       echo "$mounts" | grep -q '/vault' && fail "paperclip has vault access" || pass "paperclip: no vault mount"
       echo "$mounts" | grep -q '/sources/transcripts' && fail "paperclip has transcript access" || pass "paperclip: no transcript mount"
-      ports="$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')"
       echo "$ports" | grep -q '"HostIp":"127.0.0.1"' && ! echo "$ports" | grep -q '"HostIp":""' && ! echo "$ports" | grep -q '"HostIp":"0.0.0.0"' \
         && pass "paperclip: published on 127.0.0.1 only" || fail "paperclip port binding is not loopback-only: $ports"
       ;;
@@ -57,33 +70,39 @@ for c in $containers; do
       # Writable on purpose (D-26): ops-mcp renames published transcripts and deletes their audio.
       echo "$mounts" | tr ';' '\n' | grep -q '|/sources/transcripts|' && pass "ops-mcp: transcripts mounted (writable for organizing, D-26)" || fail "ops-mcp: transcripts not mounted"
       ! echo "$mounts" | tr ';' '\n' | grep -q '|/knowledge/[^|]*|true$' && pass "ops-mcp: knowledge bases mounted read-only" || fail "ops-mcp: a knowledge base is mounted writable"
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "ops-mcp: no published ports" || fail "ops-mcp publishes ports"
-      if docker exec "$c" node -e "fetch('https://api.openai.com',{signal:AbortSignal.timeout(4000)}).then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null; then
+      [ "$ports" = "{}" ] && pass "ops-mcp: no published ports" || fail "ops-mcp publishes ports"
+      if [ -z "$live" ]; then
+        :
+      elif docker exec "$c" node -e "fetch('https://api.openai.com',{signal:AbortSignal.timeout(4000)}).then(()=>process.exit(0)).catch(()=>process.exit(1))" 2>/dev/null; then
         fail "ops-mcp has Internet egress"
       else
         pass "ops-mcp: no Internet egress"
       fi
       ;;
     *telegram-mcp*)
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "telegram-mcp: no published ports" || fail "telegram-mcp publishes ports"
+      [ "$ports" = "{}" ] && pass "telegram-mcp: no published ports" || fail "telegram-mcp publishes ports"
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "telegram-mcp: only its own session/state directory mounted" || fail "telegram-mcp has unexpected mounts: $mounts"
-      docker exec "$c" sh -c 'for f in /state/session /state/api.json; do [ ! -e "$f" ] || [ "$(stat -c %a "$f")" = 600 ] || exit 1; done' \
-        && pass "telegram-mcp: session and api.json are 0600" || fail "telegram-mcp: session or api.json is readable by others"
+      if [ -n "$live" ]; then
+        docker exec "$c" sh -c 'for f in /state/session /state/api.json; do [ ! -e "$f" ] || [ "$(stat -c %a "$f")" = 600 ] || exit 1; done' \
+          && pass "telegram-mcp: session and api.json are 0600" || fail "telegram-mcp: session or api.json is readable by others"
+      fi
       ;;
     *slack-mcp*)
       # Loopback only, for the runner's Engineer jobs: /mcp/read with its own token, reads only (D-51).
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8082/tcp":[{"HostIp":"127.0.0.1","HostPort":"3125"}]}' ] \
+      [ "$ports" = '{"8082/tcp":[{"HostIp":"127.0.0.1","HostPort":"3125"}]}' ] \
         && pass "slack-mcp: published on 127.0.0.1:3125 only" || fail "slack-mcp ports are not loopback 3125 only"
-      read_split slack 3125
+      [ -z "$live" ] || read_split slack 3125
       ;;
     *primer-mcp*)
       # Loopback only, for the runner's Engineer jobs (D-40); bearer token required.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8084/tcp":[{"HostIp":"127.0.0.1","HostPort":"3123"}]}' ] \
+      [ "$ports" = '{"8084/tcp":[{"HostIp":"127.0.0.1","HostPort":"3123"}]}' ] \
         && pass "primer-mcp: published on 127.0.0.1:3123 only" || fail "primer-mcp ports are not loopback 3123 only"
-      [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3123/mcp/read)" = "401" ] \
-        && pass "primer-mcp: loopback endpoint requires the token" || fail "primer-mcp: loopback endpoint answers without the token"
-      read_split primer 3123
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3123/mcp/read)" = "401" ] \
+          && pass "primer-mcp: loopback endpoint requires the token" || fail "primer-mcp: loopback endpoint answers without the token"
+      fi
+      [ -z "$live" ] || read_split primer 3123
       # Its token directory, and its own data directory for embedded files (D-96); nothing else.
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] \
         && [ "$(echo "$mounts" | tr ';' '\n' | grep -c '/data/primer-mcp|/data/primer-mcp|')" = "1" ] \
@@ -91,94 +110,105 @@ for c in $containers; do
         && pass "primer-mcp: only its own token and data directories mounted" || fail "primer-mcp has unexpected mounts: $mounts"
       ;;
     *glean-mcp*)
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8085/tcp":[{"HostIp":"127.0.0.1","HostPort":"3126"}]}' ] \
+      [ "$ports" = '{"8085/tcp":[{"HostIp":"127.0.0.1","HostPort":"3126"}]}' ] \
         && pass "glean-mcp: published on 127.0.0.1:3126 only" || fail "glean-mcp ports are not loopback 3126 only"
-      read_split glean 3126
+      [ -z "$live" ] || read_split glean 3126
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "glean-mcp: only its own token directory mounted" || fail "glean-mcp has unexpected mounts: $mounts"
       ;;
     *grafana-mcp*)
       # Loopback only, for the runner's Engineer jobs; bearer token required.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8087/tcp":[{"HostIp":"127.0.0.1","HostPort":"3124"}]}' ] \
+      [ "$ports" = '{"8087/tcp":[{"HostIp":"127.0.0.1","HostPort":"3124"}]}' ] \
         && pass "grafana-mcp: published on 127.0.0.1:3124 only" || fail "grafana-mcp ports are not loopback 3124 only"
-      [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3124/mcp)" = "401" ] \
-        && pass "grafana-mcp: loopback endpoint requires the token" || fail "grafana-mcp: loopback endpoint answers without the token"
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3124/mcp)" = "401" ] \
+          && pass "grafana-mcp: loopback endpoint requires the token" || fail "grafana-mcp: loopback endpoint answers without the token"
+      fi
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "grafana-mcp: only its own token directory mounted" || fail "grafana-mcp has unexpected mounts: $mounts"
       ;;
     *clickhouse-mcp*)
       # Loopback only, for the runner's Engineer jobs (D-57); bearer token required.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8088/tcp":[{"HostIp":"127.0.0.1","HostPort":"3127"}]}' ] \
+      [ "$ports" = '{"8088/tcp":[{"HostIp":"127.0.0.1","HostPort":"3127"}]}' ] \
         && pass "clickhouse-mcp: published on 127.0.0.1:3127 only" || fail "clickhouse-mcp ports are not loopback 3127 only"
-      [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3127/mcp)" = "401" ] \
-        && pass "clickhouse-mcp: loopback endpoint requires the token" || fail "clickhouse-mcp: loopback endpoint answers without the token"
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3127/mcp)" = "401" ] \
+          && pass "clickhouse-mcp: loopback endpoint requires the token" || fail "clickhouse-mcp: loopback endpoint answers without the token"
+      fi
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "clickhouse-mcp: only its own token directory mounted" || fail "clickhouse-mcp has unexpected mounts: $mounts"
       ;;
     *cloudflare-mcp*)
       # Loopback only, for the runner's Engineer jobs (D-64); bearer token required.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8091/tcp":[{"HostIp":"127.0.0.1","HostPort":"3128"}]}' ] \
+      [ "$ports" = '{"8091/tcp":[{"HostIp":"127.0.0.1","HostPort":"3128"}]}' ] \
         && pass "cloudflare-mcp: published on 127.0.0.1:3128 only" || fail "cloudflare-mcp ports are not loopback 3128 only"
-      [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3128/mcp)" = "401" ] \
-        && pass "cloudflare-mcp: loopback endpoint requires the token" || fail "cloudflare-mcp: loopback endpoint answers without the token"
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3128/mcp)" = "401" ] \
+          && pass "cloudflare-mcp: loopback endpoint requires the token" || fail "cloudflare-mcp: loopback endpoint answers without the token"
+      fi
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "cloudflare-mcp: only its own token directory mounted" || fail "cloudflare-mcp has unexpected mounts: $mounts"
       ;;
     *buildkite-mcp*)
       # Loopback only, for the runner's Engineer jobs (D-82); bearer token required.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8093/tcp":[{"HostIp":"127.0.0.1","HostPort":"3130"}]}' ] \
+      [ "$ports" = '{"8093/tcp":[{"HostIp":"127.0.0.1","HostPort":"3130"}]}' ] \
         && pass "buildkite-mcp: published on 127.0.0.1:3130 only" || fail "buildkite-mcp ports are not loopback 3130 only"
-      [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3130/mcp)" = "401" ] \
-        && pass "buildkite-mcp: loopback endpoint requires the token" || fail "buildkite-mcp: loopback endpoint answers without the token"
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3130/mcp)" = "401" ] \
+          && pass "buildkite-mcp: loopback endpoint requires the token" || fail "buildkite-mcp: loopback endpoint answers without the token"
+      fi
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "buildkite-mcp: only its own token directory mounted" || fail "buildkite-mcp has unexpected mounts: $mounts"
       ;;
     *jira-mcp*)
       # Loopback only, for the runner's Engineer jobs: /mcp/read with its own token, reads only (D-51, D-69).
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = '{"8092/tcp":[{"HostIp":"127.0.0.1","HostPort":"3129"}]}' ] \
+      [ "$ports" = '{"8092/tcp":[{"HostIp":"127.0.0.1","HostPort":"3129"}]}' ] \
         && pass "jira-mcp: published on 127.0.0.1:3129 only" || fail "jira-mcp ports are not loopback 3129 only"
-      read_split jira 3129
+      [ -z "$live" ] || read_split jira 3129
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "jira-mcp: only its own token directory mounted" || fail "jira-mcp has unexpected mounts: $mounts"
       ;;
     *github-mcp*)
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "github-mcp: no published ports" || fail "github-mcp publishes ports"
+      [ "$ports" = "{}" ] && pass "github-mcp: no published ports" || fail "github-mcp publishes ports"
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
         && pass "github-mcp: only its secrets mounted" || fail "github-mcp has unexpected mounts: $mounts"
       ;;
     *calendar-mcp*)
       # The Assistant's calendar writes (D-90): backplane only; its secrets and the Google sign-in, read-only.
-      [ "$(docker inspect "$c" --format '{{json .HostConfig.PortBindings}}')" = "{}" ] && pass "calendar-mcp: no published ports" || fail "calendar-mcp publishes ports"
+      [ "$ports" = "{}" ] && pass "calendar-mcp: no published ports" || fail "calendar-mcp publishes ports"
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/credentials/google_oauth.json|false$' | grep -q . \
         && pass "calendar-mcp: only its secrets and the Google sign-in (read-only) mounted" || fail "calendar-mcp has unexpected mounts: $mounts"
       ;;
     *board*)
       # 3120 is the trusted local board; 3121 (LAN, D-23) may be published, but only serves paired devices.
-      local_port="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3120/tcp")}}')"
+      local_port="$(port_of 3120/tcp)"
       echo "$local_port" | grep -q '"HostIp":"127.0.0.1"' && ! echo "$local_port" | grep -qE '"HostIp":"(0\.0\.0\.0)?"' \
         && pass "board: local port published on 127.0.0.1 only" || fail "board local port is not loopback-only: $local_port"
-      lan_port="$(docker inspect "$c" --format '{{range (index .HostConfig.PortBindings "3121/tcp")}}{{.HostIp}}:{{.HostPort}}{{end}}')"
-      lan_dev="$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
-      lan_ip="$(ip -4 -o addr show dev "${lan_dev:-none}" scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')"
-      if [ "${lan_port%%:*}" = "127.0.0.1" ] || [ -z "$lan_port" ] || [ -z "$lan_ip" ]; then
-        pass "board: LAN access off (${lan_port:-not published})"
-      else
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: pennyworth.local' "http://$lan_ip:${lan_port##*:}/api/board")"
-        [ "$code" = "401" ] || [ "$code" = "403" ] && pass "board: LAN port refuses unpaired devices ($code)" || fail "board LAN port answered an unpaired request ($code)"
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Host: pennyworth.local' -H 'content-type: application/json' -H 'x-pennyworth-board: 1' "http://$lan_ip:${lan_port##*:}/api/pairing" -d '{}')"
-        [ "$code" = "403" ] && pass "board: pairing links only from the laptop" || fail "board LAN port made a pairing link ($code)"
+      lan_port="$(port_of 3121/tcp pairs)"
+      if [ -n "$live" ]; then
+        lan_dev="$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+        lan_ip="$(ip -4 -o addr show dev "${lan_dev:-none}" scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')"
+        if [ "${lan_port%%:*}" = "127.0.0.1" ] || [ -z "$lan_port" ] || [ -z "$lan_ip" ]; then
+          pass "board: LAN access off (${lan_port:-not published})"
+        else
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: pennyworth.local' "http://$lan_ip:${lan_port##*:}/api/board")"
+          [ "$code" = "401" ] || [ "$code" = "403" ] && pass "board: LAN port refuses unpaired devices ($code)" || fail "board LAN port answered an unpaired request ($code)"
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'Host: pennyworth.local' -H 'content-type: application/json' -H 'x-pennyworth-board: 1' "http://$lan_ip:${lan_port##*:}/api/pairing" -d '{}')"
+          [ "$code" = "403" ] && pass "board: pairing links only from the laptop" || fail "board LAN port made a pairing link ($code)"
+        fi
+        code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H 'Origin: http://evil.example' -H 'x-pennyworth-board: 1' http://127.0.0.1:3120/api/issues -d '{}')"
+        [ "$code" = "403" ] && pass "board: refuses cross-origin writes" || fail "board accepted a cross-origin write ($code)"
+        code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example:3120' http://127.0.0.1:3120/api/board)"
+        [ "$code" = "403" ] && pass "board: refuses unknown Host headers" || fail "board answered an unknown Host ($code)"
       fi
-      code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -H 'Origin: http://evil.example' -H 'x-pennyworth-board: 1' http://127.0.0.1:3120/api/issues -d '{}')"
-      [ "$code" = "403" ] && pass "board: refuses cross-origin writes" || fail "board accepted a cross-origin write ($code)"
-      code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example:3120' http://127.0.0.1:3120/api/board)"
-      [ "$code" = "403" ] && pass "board: refuses unknown Host headers" || fail "board answered an unknown Host ($code)"
       # 3122: internal API for the tasks bridge and the runner (D-25), loopback only, bearer token.
-      internal_port="$(docker inspect "$c" --format '{{json (index .HostConfig.PortBindings "3122/tcp")}}')"
+      internal_port="$(port_of 3122/tcp)"
       if [ "$internal_port" = "null" ]; then
         pass "board: internal API not published"
       else
         echo "$internal_port" | grep -q '"HostIp":"127.0.0.1"' && ! echo "$internal_port" | grep -qE '"HostIp":"(0\.0\.0\.0)?"' \
           && pass "board: internal API published on 127.0.0.1 only" || fail "board internal API is not loopback-only: $internal_port"
+        [ -n "$live" ] || continue
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST http://127.0.0.1:3122/internal/recurring/claim)"
         [ "$code" = "401" ] && pass "board: internal API refuses requests without the token" || fail "board internal API answered without the token ($code)"
         code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST -H 'content-type: application/json' -d '{"scope":"assistant"}' http://127.0.0.1:3122/internal/memory/recall)"
@@ -186,7 +216,7 @@ for c in $containers; do
       fi
       ;;
   esac
-done
+done <<< "$shapes"
 
 echo "Repository"
 if git ls-files -z --cached --others --exclude-standard -- . ':!scripts/verify-security.sh' | xargs -0 grep -lE '(sk-[A-Za-z0-9]{20,}|pcp_[a-f0-9]{20,}|GOCSPX-|refresh_token"\s*:\s*"1//|xox[bp]-)' 2>/dev/null | grep -q .; then
