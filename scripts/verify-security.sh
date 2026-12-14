@@ -459,6 +459,7 @@ tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelp
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \
   && grep -q '&& !fromOthers(ctx.issue.id);$' services/runner/src/main.mjs \
   && [ "$(grep -c 'own-pr:' services/runner/src/main.mjs)" = 4 ] && [ "$(grep -c 'state.set(`own-pr:${prUrl}`, issue.id);' services/runner/src/main.mjs)" = 1 ] \
+  && [ "$(awk '/^async function prBetween/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "pr-between"' | cut -d: -f1)" -lt "$(awk '/^async function prBetween/,/^}/' services/runner/src/main.mjs | grep -nE '"pr", "(edit|create)"' | head -1 | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "merge"' | cut -d: -f1)" -lt "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'ctx.merge = ' | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "primer"' | cut -d: -f1)" -lt "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'savePrimer(' | head -1 | cut -d: -f1)" ] \
   && grep -q '^export function authorizePrompt({ user, action, aws = false, pr = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \

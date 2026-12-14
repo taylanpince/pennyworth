@@ -54,7 +54,7 @@ if (args[0] === "pr" && args[1] === "edit") {
   log("gh", args);
   process.exit(0);
 }
-const lookup = args[0] === "api" && /^repos\/([^/]+\/[^/?]+)\/pulls\?head=([^&]+)&state=open$/.exec(args[1] ?? "");
+const lookup = args[0] === "api" && /^repos\/([^/]+\/[^/?]+)\/pulls\?head=([^&]+)(?:&base=[^&]+)?&state=open$/.exec(args[1] ?? "");
 const prs = join(dirname(process.env.FAKE_LOG), "gh-prs.json");
 const opens = join(dirname(process.env.FAKE_LOG), "gh-open.json");
 if (args[0] === "pr" && args[1] === "create" && existsSync(opens)) {
