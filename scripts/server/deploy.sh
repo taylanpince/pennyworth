@@ -11,10 +11,13 @@
 #
 # Then: fast-forward, install the host's packages if their lockfiles changed, rebuild and recreate
 # the containers whose images or config changed (docker compose up --build), re-apply Paperclip's
-# config if it changed, restart the runner if its code changed, and check. If the healthcheck shows
-# a failure that wasn't there before, or the security checks fail, it rolls back to the previous
-# commit, the same way, and files a task for the user. Anything that needs a person (new config
-# keys, a change to the server's setup script) also becomes a task.
+# config if it changed, restart the runner if its code changed, and check. If the healthcheck or the
+# security checks show a failure that wasn't there before, it rolls back to the previous commit, the
+# same way, and files a task for the user naming the failures. A failure that was already there
+# doesn't hold up later commits (one stale check once rolled back every merge after it); it becomes a
+# task of its own, once. CI runs the same container checks on compose.yaml first (--static), so a
+# rollback should be rare. Anything that needs a person (new config keys, a change to the server's
+# setup script) also becomes a task.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,6 +59,8 @@ if touches '^services/runner/' && runner_busy; then
 fi
 
 failing() { { scripts/healthcheck.sh 2>/dev/null || true; } | sed -n 's/^  FAIL  \(.*\)  .*/\1/p; s/^  FAIL  \(.*\)$/\1/p' | sort -u; }
+# The security checks that fail now, one per line (the last run's full output is kept in $state/security.log).
+insecure() { { scripts/verify-security.sh 2>&1 || true; } | tee "$state/security.log" | sed -n 's/^  FAIL  //p' | cut -c1-300 | sort -u; }
 # Each step checks itself: set -e doesn't apply inside a function called from an if.
 apply() { # from to: bring what runs here from one commit to the other
   local from="$1" to="$2" diff
@@ -89,12 +94,23 @@ apply() { # from to: bring what runs here from one commit to the other
 
 log "deploying $short over ${current:0:7}: $(wc -l <<< "$changed") file(s)"
 before="$(failing)"
+insecure_before="$(insecure)"
 if apply "$current" "$target" > "$state/last.log" 2>&1; then
   sleep 30   # let restarted containers report healthy
   after="$(failing)"
   new="$(comm -13 <(echo "$before") <(echo "$after") | sed '/^$/d')"
-  if [ -z "$new" ] && scripts/verify-security.sh >> "$state/last.log" 2>&1; then
+  insecure_after="$(insecure)"
+  cat "$state/security.log" >> "$state/last.log"
+  new_insecure="$(comm -13 <(echo "$insecure_before") <(echo "$insecure_after") | sed '/^$/d')"
+  if [ -z "$new" ] && [ -z "$new_insecure" ]; then
     log "deployed $short"
+    # Security failures that were there before this commit: never silent, reported once per set.
+    if [ -n "$insecure_after" ] && [ "$insecure_after" != "$(cat "$state/insecure" 2>/dev/null)" ]; then
+      task "Pennyworth security checks failing on the server" "These failed before ${short} and still do (it deployed anyway):
+$(sed 's/^/- /' <<< "$insecure_after")
+Full output: $state/security.log on the server."
+    fi
+    printf '%s' "$insecure_after" > "$state/insecure"
     echo "$target" > "$state/deployed"
     if touches '^config/[a-z]+\.example\.yaml$|^\.env\.example$'; then
       task "Pennyworth $short changed example config" "Compare your config with the examples: $(grep -E '^config/[a-z]+\.example\.yaml$|^\.env\.example$' <<< "$changed" | tr '\n' ' ')"
@@ -104,7 +120,8 @@ if apply "$current" "$target" > "$state/last.log" 2>&1; then
     fi
     exit 0
   fi
-  reason="${new:+new healthcheck failures: $(echo $new)}"; reason="${reason:-security checks failed}"
+  reason="$( [ -z "$new" ] || printf 'new healthcheck failures: %s. ' "$(echo $new)"; [ -z "$new_insecure" ] || printf 'new security check failures:\n%s\n' "$(sed 's/^/- /' <<< "$new_insecure")")"
+  reason="${reason%$'\n'}"; reason="${reason%. }"
 else
   reason="the deploy step failed (see $state/last.log)"
 fi

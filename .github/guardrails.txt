@@ -40,6 +40,7 @@ scripts/paperclip-setup.mjs
 
 # The checks themselves, the stack's isolation, and the server
 scripts/verify-security.sh
+scripts/compose-shapes.mjs                                 # what --static checks the containers by (D-99)
 compose*.yaml
 services/paperclip/*
 scripts/server/*
