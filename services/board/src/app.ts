@@ -20,7 +20,6 @@ import { McpAuthFailed, type BuildkiteAuth, type ClickHouseAuth, type Cloudflare
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
 import { Paperclip, PaperclipError, type Issue } from "./paperclip.js";
 import { TelegramAuthFailed, type TelegramAuth } from "./telegram.js";
-import { addDays, nextWorkday, type Weekday } from "./recurrence.js";
 import { readBackup } from "./backup.js";
 import { connectionsView, HostReportSchema, type HostReport } from "./connections.js";
 import { calendarRoutes, calendarStatus } from "./calendargate.js";
@@ -36,8 +35,6 @@ export interface AppOptions {
   allowedHosts: string[];
   staticDir: string;
   timezone: string;
-  /** The days Tomorrow rolls into Today (D-28); Monday to Friday when not given. */
-  workdays?: Weekday[];
   /** Slack host → workspace or organization ID, so the web app opens Slack links in the desktop app. */
   slackTeams?: Record<string, string>;
   /**
@@ -93,7 +90,6 @@ const REF = /^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/;
 const RECENT_MS = 48 * 3_600_000;
 /** The OAuth proxies whose sign-in can also finish by pasting the callback address into Settings (D-92). */
 const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite"] as const;
-const WORKWEEK: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 
 // The page and its assets only. Remote images are blocked too (tracking pixels in email/Slack text).
 const SECURITY_HEADERS: Record<string, string> = {
@@ -156,6 +152,38 @@ export function createApp(opts: AppOptions): Server {
   /** The tasks the board shows: assigned to the user, the Assistant or an Engineer. */
   const mine = (issues: Issue[], ctx: { me: string; assignees: Assignee[] }) =>
     issues.filter((i) => (i.assigneeAgentId ? ctx.assignees.some((a) => a.key === i.assigneeAgentId) : i.assigneeUserId === ctx.me));
+
+  /**
+   * Search every task, open or closed. Paperclip matches one phrase, so it's asked for the longest word
+   * and the rest are checked here, against title, identifier and description (a description the list cut
+   * short is given the benefit of the doubt). An agent's part comes back as the task it belongs to.
+   */
+  async function searchTasks(query: string) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
+    const longest = [...words].sort((a, b) => b.length - a.length)[0];
+    if (!longest || longest.length < 2) return [];
+    const [ctx, found] = await Promise.all([context(), pc.search(longest, 100)]);
+    const hits = found.filter((i) => {
+      const hay = `${i.title} ${i.identifier} ${i.description ?? ""}`.toLowerCase();
+      return Boolean(i.descriptionTruncated) || words.every((w) => hay.includes(w));
+    });
+    const parentIds = [...new Set(hits.filter((i) => i.parentId && i.assigneeAgentId).map((i) => i.parentId!))];
+    const parents = new Map<string, Issue>();
+    for (let n = 0; n < parentIds.length; n += 6) {
+      await Promise.all(parentIds.slice(n, n + 6).map(async (id) => {
+        const p = await pc.issueSummary(id).catch(() => undefined);
+        if (p) parents.set(id, p);
+      }));
+    }
+    const tasks = new Map<string, Issue>();
+    for (const i of hits) {
+      const task = (i.parentId && i.assigneeAgentId && parents.get(i.parentId)) || i;
+      if (!tasks.has(task.id)) tasks.set(task.id, task);
+    }
+    const shown = mine([...tasks.values()], ctx).filter((i) => i.originKind !== "routine_execution");
+    shown.sort((a, b) => (b.lastActivityAt ?? b.updatedAt).localeCompare(a.lastActivityAt ?? a.updatedAt));
+    return shown.slice(0, 50).map((i) => toCard(i, ctx.assignees, "9999"));
+  }
 
   /** A task the board may change: assigned to the user, the Assistant or an Engineer. */
   const callers = new WeakMap<IncomingMessage, Caller>();
@@ -354,7 +382,7 @@ export function createApp(opts: AppOptions): Server {
     const withSubtasks = [...new Set([...open, ...closed].filter((i) => folded.has(i.id) && usersOwn(i, ctx)).map((i) => folded.get(i.id)!))].flatMap((id) => byId.get(id) ?? []);
     const subtasks = await subtaskCounts(withSubtasks);
     const board = buildBoard({ subtasks, open, closed, placements: store.placements(), seen: store.allSeen(), schedules: store.schedules(), recurring, installedAt: store.meta("installed_at")!, assignees: ctx.assignees, crew: { working: busy.map, jobs: latestJobs(shared.runner) } });
-    for (const card of [...Object.values(board.buckets).flat(), ...board.recurring]) {
+    for (const card of [...Object.values(board.buckets).flat(), ...board.recurring, ...board.snoozed]) {
       const w = busy.map.get(card.identifier);
       if (w) card.working = w;
     }
@@ -674,7 +702,7 @@ export function createApp(opts: AppOptions): Server {
         const input = parse(SupervisorAssignSchema, body);
         const { ctx, issue } = await ownIssue(input.task);
         if (!usersOwn(issue, ctx) || closedIssue(issue)) throw new HttpError(400, "only the user's open tasks");
-        const refusal = supervisorRefusal({ issue, bucket: store.placements().get(issue.id)?.bucket ?? "triage", agentName: input.agent, assignees: ctx.assignees, parts: await pc.children(issue.id), recent: supervisorAssignments(store) });
+        const refusal = supervisorRefusal({ issue, bucket: store.placements().get(issue.id)?.bucket ?? "triage", snoozedUntil: store.schedules().get(issue.id)?.date, agentName: input.agent, assignees: ctx.assignees, parts: await pc.children(issue.id), recent: supervisorAssignments(store) });
         if (refusal) throw new HttpError(400, refusal);
         const agent = ctx.assignees.find((a) => a.persona?.name.toLowerCase() === input.agent.toLowerCase())!;
         const part = await addToCrew(ctx, issue, agent, supervisorInstructions(input.instructions, input.why), {}, SUPERVISOR_MARKER);
@@ -1034,14 +1062,17 @@ export function createApp(opts: AppOptions): Server {
         // Lists truncate long descriptions; the brief is read in full.
         const brief = open.find((i) => i.id === board.brief?.id);
         if (board.brief && brief?.descriptionTruncated) board.brief.description = displayText((await pc.issue(brief.id)).description);
-        // When Tomorrow next rolls into Today: the next calendar day, except before days off.
-        const today = localDate(opts.timezone);
-        const rollsOn = nextWorkday(today, opts.workdays ?? WORKWEEK);
-        return { ...board, assignees: ctx.assignees, labels: ctx.labels, prefix: ctx.prefix, timezone: opts.timezone, slackTeams: opts.slackTeams ?? {}, rollsOn, rollsTomorrow: rollsOn === addDays(today, 1), buckets: board.buckets, agentsActive: busy.active, google: google ?? null, telegram: telegram ?? null, glean: glean ?? null, grafana: grafana ?? null, clickhouse: clickhouse ?? null, cloudflare: cloudflare ?? null, buildkite: buildkite ?? null, jira: jira ?? null, hiddenBanners: store.hiddenBanners(), backup: opts.backupStatus ? readBackup(opts.backupStatus) : null };
+        return { ...board, assignees: ctx.assignees, labels: ctx.labels, prefix: ctx.prefix, timezone: opts.timezone, slackTeams: opts.slackTeams ?? {}, buckets: board.buckets, agentsActive: busy.active, google: google ?? null, telegram: telegram ?? null, glean: glean ?? null, grafana: grafana ?? null, clickhouse: clickhouse ?? null, cloudflare: cloudflare ?? null, buildkite: buildkite ?? null, jira: jira ?? null, hiddenBanners: store.hiddenBanners(), backup: opts.backupStatus ? readBackup(opts.backupStatus) : null };
       },
     },
     { method: "GET", path: /^\/api\/issues\/([^/]+)$/, handle: async (m) => issueView(decodeURIComponent(m[1]!)) },
     { method: "GET", path: /^\/api\/agents$/, handle: async () => activity(await context(), true) },
+    {
+      // Every task, closed ones too, not only what the board has loaded (closed tasks leave it after 48 hours).
+      method: "GET",
+      path: /^\/api\/search$/,
+      handle: async (_m, _body, url) => ({ tasks: await searchTasks(url.searchParams.get("q") ?? "") }),
+    },
     {
       method: "PATCH",
       path: /^\/api\/issues\/([^/]+)$/,
@@ -1248,21 +1279,6 @@ export function createApp(opts: AppOptions): Server {
         const open = new Set(mine(await pc.openIssues(), ctx).map((i) => i.id));
         store.setOrder(bucket, ids.filter((id) => open.has(id)));
         return { ok: true };
-      },
-    },
-    {
-      method: "POST",
-      path: /^\/api\/buckets\/today\/carried$/,
-      handle: async (_m, body) => {
-        // Today's carried-over tasks, all at once (D-28): keep them for today, or move them on.
-        const { action } = parse(z.object({ action: z.enum(["keep", "tomorrow", "later"]) }).strict(), body);
-        if (action === "keep") return { ok: true, count: store.keepCarried() };
-        const ctx = await context();
-        const open = new Set(mine(await pc.openIssues(), ctx).map((i) => i.id));
-        const ids = store.carried().filter((id) => open.has(id));
-        store.moveAll(ids, action);
-        log.info({ moved: ids.length, to: action }, "carried-over tasks moved");
-        return { ok: true, count: ids.length };
       },
     },
     {

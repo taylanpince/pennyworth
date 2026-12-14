@@ -211,6 +211,12 @@ export class Paperclip {
     return this.request<T[]>("GET", `/api/companies/${this.companyId}/heartbeat-runs${q.size ? `?${q}` : ""}`, undefined, 60_000);
   }
 
+  /** Tasks in any status, open or closed, whose title, identifier or description contains `text` (routine runs left out). */
+  search(text: string, limit = 50): Promise<Issue[]> {
+    const q = new URLSearchParams({ q: text.slice(0, 200), status: `${OPEN},done,cancelled`, limit: String(limit), excludeRoutineExecutions: "true" });
+    return this.request<Issue[]>("GET", `/api/companies/${this.companyId}/issues?${q}`, undefined, 30_000);
+  }
+
   /** One page of every task in any status (routine runs left out), for the Stats view's task facts (D-62). */
   issuesPage(opts: { offset: number; limit: number; updatedSince?: string }): Promise<Issue[]> {
     const q = new URLSearchParams({ status: `${OPEN},done,cancelled`, limit: String(opts.limit), offset: String(opts.offset), excludeRoutineExecutions: "true" });

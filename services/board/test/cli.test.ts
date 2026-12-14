@@ -215,7 +215,7 @@ describe("the board for a CLI token (D-91)", () => {
   });
 
   it("marks the tasks and descriptions it writes", async () => {
-    const made = await call("POST", "/api/issues", { title: "Local job: refactor", description: "From the factory <!-- source:x -->", bucket: "today" }, { bearer: cli });
+    const made = await call("POST", "/api/issues", { title: "Local job: refactor", description: "From the factory <!-- source:x -->", bucket: "active" }, { bearer: cli });
     expect(made.status).toBe(200);
     expect(find(made.json.identifier)!.description).toBe(`From the factory\n\n<!-- pennyworth-cli:${cliId} -->`);
     expect((await call("PATCH", `/api/issues/${task.identifier}`, { description: "Rewritten", status: "in_progress" }, { bearer: cli })).status).toBe(200);
@@ -242,7 +242,7 @@ describe("the board for a CLI token (D-91)", () => {
     expect((await call("GET", "/api/devices", undefined, { bearer: cli })).status).toBe(403);
     const other = store.startCliLogin("other")!;
     expect((await call("POST", `/api/cli/login/${other.code}/approve`, {}, { bearer: cli })).status).toBe(403);
-    expect((await call("POST", "/api/issues/" + task.identifier + "/move", { bucket: "today" }, { bearer: cli })).status).toBe(200);
+    expect((await call("POST", "/api/issues/" + task.identifier + "/move", { bucket: "active" }, { bearer: cli })).status).toBe(200);
   });
 
   it("lets a paired device see and remove CLI tokens, not other devices", async () => {

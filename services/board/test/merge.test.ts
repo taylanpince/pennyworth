@@ -117,7 +117,7 @@ describe("merging a task into another", () => {
     const sub = make({ parentId: dup.id, assigneeUserId: ME });
     const alfred = make({ parentId: dup.id, assigneeAgentId: ALFRED });
     issues.push(sub, alfred);
-    store.schedule(dup.id, "2099-01-01", "today");
+    store.schedule(dup.id, "2099-01-01", "active");
 
     const res = await merge(dup.identifier, target.identifier.toLowerCase());
     expect(res.status).toBe(200);

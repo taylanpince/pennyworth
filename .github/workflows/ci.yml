@@ -59,7 +59,9 @@ jobs:
           cache-dependency-path: services/ops-mcp/package-lock.json
       # verify-security.sh and paperclip-setup read YAML with ops-mcp's copy of yaml.
       - run: npm ci --no-audit --no-fund --prefix services/ops-mcp
-      - name: security checks (repository only)
+      # The containers' mounts, ports and privileges from compose.yaml, by the rules the server's deploy
+      # checks its running containers with (D-99), and the repository checks.
+      - name: security checks (compose.yaml and repository)
         run: scripts/verify-security.sh --static
       - name: setup and Paperclip patch tests
         run: node --test scripts/paperclip-setup.test.mjs services/paperclip/recovery-sweep.test.mjs

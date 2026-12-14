@@ -9,7 +9,11 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const BUCKETS = ["triage", "today", "tomorrow", "later", "backlog"];
+/** The board's columns (D-98): `active` is In Progress. Snoozed tasks are out of the columns, in `snoozed`. */
+export const BUCKETS = ["triage", "active", "later", "backlog"];
+const BUCKET_NAMES = { triage: "Triage", active: "In Progress", later: "Later", backlog: "Backlog" };
+/** Other words for In Progress, the old Today and Tomorrow included (D-98). */
+const ACTIVE = new Set(["in-progress", "in_progress", "inprogress", "progress", "now", "today", "tomorrow"]);
 const STATUSES = ["todo", "in_progress", "done", "cancelled"];
 const REF = /^(?:[0-9a-f-]{36}|[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7})$/;
 
@@ -22,7 +26,8 @@ Sign in
   penny deployments | penny use <name>                  several deployments
 
 Read
-  penny board [--bucket <b>] [--query <text>]           the columns, or one
+  penny board [--bucket <b>|snoozed] [--query <text>]   the columns, or one
+  penny search <text>                                   every task, closed ones too (title and description)
   penny show <PEN-n> [--comments <n>|--all]              a task, its crew and conversation
   penny agents                                          what the crew is doing
 
@@ -31,8 +36,8 @@ Write (marked as a local agent's, never your word)
   penny comment <PEN-n> <text>|- [--wake <agent>]        a note; --wake starts that agent's turn
   penny edit <PEN-n> [--title <t>] [-d <text>|-] [--priority <p>]
   penny start|done|cancel|reopen <PEN-n>                 in progress, done, cancelled, to do
-  penny move <PEN-n> <bucket> [--bottom]                 ${BUCKETS.join(", ")}
-  penny schedule <PEN-n> <YYYY-MM-DD> [--bucket <b>] | --clear
+  penny move <PEN-n> <bucket> [--bottom]                 ${BUCKETS.join(", ")} (active is In Progress)
+  penny snooze <PEN-n> <YYYY-MM-DD> [--bucket <b>] | --clear   away until then, then on top of In Progress
   penny subtask <PEN-n> <title> [-d <text>|-]
   penny attach <PEN-n> <file>
   penny api <METHOD> <path> [<json>|-]                  any board API call
@@ -163,8 +168,8 @@ export function renderCard(c, who) {
   const crew = (c.crew ?? []).map((m) => `${who.get(m.agent) ?? "agent"}: ${m.state}`);
   if (crew.length) bits.push(crew.join(", "));
   if (c.subtasks?.total) bits.push(`${c.subtasks.total - c.subtasks.open}/${c.subtasks.total} subtasks`);
-  if (c.scheduled) bits.push(`→ ${c.scheduled.bucket} on ${c.scheduled.date}`);
-  if (c.carried) bits.push(`carried ${c.carried}d`);
+  if (c.scheduled) bits.push(`snoozed until ${c.scheduled.date}${c.scheduled.bucket === "active" ? "" : `, then ${c.scheduled.bucket}`}`);
+  if (c.back) bits.push("back from snooze");
   if (c.recurring) bits.push(`repeats: ${c.recurring.summary}`);
   return `${c.unread ? "*" : " "} ${c.identifier.padEnd(9)} ${c.title}  (${bits.join(" · ")})`;
 }
@@ -173,9 +178,9 @@ export function renderBoard(b, { bucket, query } = {}) {
   const who = names(b.assignees);
   const q = query?.toLowerCase();
   const lines = [];
-  for (const name of bucket ? [bucket] : BUCKETS) {
-    const cards = (b.buckets?.[name] ?? []).filter((c) => !q || `${c.identifier} ${c.title}`.toLowerCase().includes(q));
-    if (bucket || cards.length) lines.push(`${name[0].toUpperCase()}${name.slice(1)} (${cards.length})`, ...cards.map((c) => renderCard(c, who)), "");
+  for (const name of bucket ? [bucket] : [...BUCKETS, "snoozed"]) {
+    const cards = (name === "snoozed" ? (b.snoozed ?? []) : (b.buckets?.[name] ?? [])).filter((c) => !q || `${c.identifier} ${c.title}`.toLowerCase().includes(q));
+    if (bucket || cards.length) lines.push(`${BUCKET_NAMES[name] ?? "Snoozed"} (${cards.length})`, ...cards.map((c) => renderCard(c, who)), "");
   }
   if (!bucket && b.recurring?.length) lines.push(`Recurring (${b.recurring.length})`, ...b.recurring.filter((c) => !q || c.title.toLowerCase().includes(q)).map((c) => renderCard(c, who)), "");
   return lines.join("\n").trimEnd() || "Nothing here.";
@@ -184,7 +189,7 @@ export function renderBoard(b, { bucket, query } = {}) {
 export function renderIssue(i, { comments = 10, all = false, assignees = [] } = {}) {
   const who = names(assignees);
   const out = [`${i.identifier}  ${i.title}`, `${STATUS_LABEL[i.status] ?? i.status} · ${i.priority}${i.bucket ? ` · ${i.bucket}` : ""}${i.parent ? ` · part of ${i.parent.identifier}` : ""}`];
-  if (i.scheduled) out.push(`Scheduled: ${i.scheduled.bucket} on ${i.scheduled.date}`);
+  if (i.scheduled) out.push(`Snoozed until ${i.scheduled.date}, then ${i.scheduled.bucket}`);
   if (i.recurring) out.push(`Repeats: ${i.recurring.summary ?? ""}`);
   if (i.working) out.push(`Working: ${i.working.agent ?? "an agent"}${i.working.said ? `: ${i.working.said}` : ""}`);
   if (i.description) out.push("", i.description);
@@ -218,8 +223,9 @@ const ref = (v) => {
   return encodeURIComponent(/^[0-9a-f-]{36}$/.test(v) ? v : v.toUpperCase());
 };
 const bucketOf = (v) => {
-  if (!BUCKETS.includes(v)) throw new Usage(`bucket is one of ${BUCKETS.join(", ")}`);
-  return v;
+  const b = ACTIVE.has(String(v).toLowerCase()) ? "active" : v;
+  if (!BUCKETS.includes(b)) throw new Usage(`bucket is one of ${BUCKETS.join(", ")}`);
+  return b;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -286,10 +292,17 @@ export async function run(argv, { env = process.env, stdout = (s) => process.std
       return void stdout(s.cli ? `${d.url} as ${s.cli.device} (deployment "${d.name}")` : `${d.url}: this token isn't a CLI token`);
     }
     case "board": {
-      if (flags.bucket) bucketOf(flags.bucket);
+      const bucket = flags.bucket === undefined || flags.bucket === "snoozed" ? flags.bucket : bucketOf(flags.bucket);
       const b = await api("GET", "/api/board");
-      if (flags.json) return json(flags.bucket ? b.buckets[flags.bucket] : b);
-      return void stdout(renderBoard(b, { bucket: flags.bucket, query: flags.query }));
+      if (flags.json) return json(bucket === "snoozed" ? b.snoozed : bucket ? b.buckets[bucket] : b);
+      return void stdout(renderBoard(b, { bucket, query: flags.query }));
+    }
+    case "search": {
+      const q = rest.join(" ").trim();
+      if (q.length < 2) throw new Usage("penny search <text>");
+      const r = await api("GET", `/api/search?q=${encodeURIComponent(q)}`);
+      if (flags.json) return json(r.tasks);
+      return void stdout(r.tasks.length ? r.tasks.map((c) => renderCard(c, new Map())).join("\n") : "No tasks match.");
     }
     case "show": {
       const i = await api("GET", `/api/issues/${ref(rest[0])}`);
@@ -331,14 +344,16 @@ export async function run(argv, { env = process.env, stdout = (s) => process.std
       return updated(await api("PATCH", `/api/issues/${ref(rest[0])}`, { status }));
     }
     case "move": {
-      const r = await api("POST", `/api/issues/${ref(rest[0])}/move`, { bucket: bucketOf(rest[1]), position: flags.bottom ? "bottom" : "top" });
-      return flags.json ? json(r) : void stdout(`${rest[0].toUpperCase()} → ${rest[1]}${flags.bottom ? " (bottom)" : ""}.`);
+      const bucket = bucketOf(rest[1]);
+      const r = await api("POST", `/api/issues/${ref(rest[0])}/move`, { bucket, position: flags.bottom ? "bottom" : "top" });
+      return flags.json ? json(r) : void stdout(`${rest[0].toUpperCase()} → ${BUCKET_NAMES[bucket]}${flags.bottom ? " (bottom)" : ""}.`);
     }
+    case "snooze":
     case "schedule": {
-      const body = flags.clear ? { clear: true } : { date: rest[1], bucket: bucketOf(flags.bucket ?? "today"), position: flags.bottom ? "bottom" : "top" };
-      if (!flags.clear && !/^\d{4}-\d{2}-\d{2}$/.test(rest[1] ?? "")) throw new Usage("penny schedule <PEN-n> <YYYY-MM-DD> [--bucket today] | --clear");
+      const body = flags.clear ? { clear: true } : { date: rest[1], bucket: bucketOf(flags.bucket ?? "active"), position: flags.bottom ? "bottom" : "top" };
+      if (!flags.clear && !/^\d{4}-\d{2}-\d{2}$/.test(rest[1] ?? "")) throw new Usage("penny snooze <PEN-n> <YYYY-MM-DD> [--bucket active] | --clear");
       const r = await api("POST", `/api/issues/${ref(rest[0])}/schedule`, body);
-      return flags.json ? json(r) : void stdout(flags.clear ? `${r.identifier}: schedule cleared.` : `${r.identifier} → ${body.bucket} on ${body.date}.`);
+      return flags.json ? json(r) : void stdout(flags.clear ? `${r.identifier}: no longer snoozed.` : `${r.identifier} snoozed until ${body.date}, then ${BUCKET_NAMES[body.bucket]}.`);
     }
     case "subtask": {
       const [task, ...words] = rest;

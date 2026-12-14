@@ -78,21 +78,21 @@ describe("recurrence", () => {
 describe("scheduled moves", () => {
   it("moves the task on its date, on top, and only once", () => {
     const s = new Store(":memory:");
-    s.move("a", "today");
+    s.move("a", "active");
     s.move("b", "later");
-    s.schedule("b", "2026-10-15", "today", "top");
+    s.schedule("b", "2026-10-15", "active", "top");
     expect(s.applySchedules("2026-10-14")).toEqual([]);
     expect(s.placements().get("b")?.bucket).toBe("later");
     expect(s.applySchedules("2026-10-15")).toEqual(["b"]);
     const p = s.placements();
-    expect(p.get("b")!.bucket).toBe("today");
+    expect(p.get("b")!.bucket).toBe("active");
     expect(p.get("b")!.rank).toBeLessThan(p.get("a")!.rank);
     expect(s.schedules().size).toBe(0);
   });
 
   it("catches up after downtime", () => {
     const s = new Store(":memory:");
-    s.schedule("b", "2026-10-10", "today");
+    s.schedule("b", "2026-10-10", "active");
     expect(s.applySchedules("2026-10-15")).toEqual(["b"]);
   });
 
@@ -100,12 +100,12 @@ describe("scheduled moves", () => {
     const s = new Store(":memory:");
     s.move("b", "later");
     s.move("c", "later");
-    s.schedule("b", "2026-10-15", "today");
+    s.schedule("b", "2026-10-15", "active");
     s.setOrder("later", ["c", "b"]);
     expect(s.schedules().has("b")).toBe(true);
-    s.setOrder("tomorrow", ["b"]);
+    s.setOrder("backlog", ["b"]);
     expect(s.schedules().has("b")).toBe(false);
-    s.schedule("c", "2026-10-15", "today");
+    s.schedule("c", "2026-10-15", "active");
     s.move("c", "backlog");
     expect(s.schedules().has("c")).toBe(false);
   });
@@ -117,24 +117,25 @@ describe("scheduled moves", () => {
     expect(() => scheduleMove(s, issue(), parse({ date: "2020-01-01" }), TZ)).toThrow(/in the past/);
     expect(() => scheduleMove(s, issue(), parse({ date: "2099-01-01" }), TZ)).toThrow(/a year/);
     expect(scheduleMove(s, issue(), parse({ date: today }), TZ)).toEqual({ scheduled: null, movedNow: true });
-    expect(s.placements().get(issue().id)?.bucket).toBe("today");
+    expect(s.placements().get(issue().id)?.bucket).toBe("active");
     expect(() => scheduleMove(s, issue({ status: "done" }), parse({ date: today }), TZ)).toThrow(/closed/);
     expect(() => ScheduleSchema.parse({ date: "next tuesday" })).toThrow();
   });
 
-  it("parks the task in a column until its date (Snooze)", () => {
+  it("snoozes the task where it is until its date, then wakes it on top of In Progress", () => {
     const s = new Store(":memory:");
     const later = addDays(localDate(TZ), 3);
-    s.move(issue().id, "today");
+    s.move(issue().id, "later");
+    // `park` came from pages loaded before D-98: accepted and ignored.
     expect(scheduleMove(s, issue(), ScheduleSchema.parse({ date: later, park: "backlog" }), TZ)).toEqual({
-      scheduled: { date: later, bucket: "today", position: "top" },
+      scheduled: { date: later, bucket: "active", position: "top" },
       movedNow: false,
     });
-    expect(s.placements().get(issue().id)?.bucket).toBe("backlog");
+    expect(s.placements().get(issue().id)?.bucket).toBe("later");
     expect(s.schedules().get(issue().id)?.date).toBe(later);
     expect(s.applySchedules(later)).toEqual([issue().id]);
-    expect(s.placements().get(issue().id)?.bucket).toBe("today");
-    expect(() => ScheduleSchema.parse({ date: later, park: "nowhere" })).toThrow();
+    expect(s.placements().get(issue().id)?.bucket).toBe("active");
+    expect(() => ScheduleSchema.parse({ date: later, bucket: "today" })).toThrow();
   });
 });
 
@@ -210,11 +211,11 @@ describe("recurring tasks", () => {
     expect(pc.updateIssue).toHaveBeenLastCalledWith(def.id, { labelIds: [] });
   });
 
-  it("claims a due run once: your task for the period lands on top of Today, and the rule moves on", async () => {
+  it("claims a due run once: your task for the period lands on top of In Progress, and the rule moves on", async () => {
     const s = new Store(":memory:");
     const def = issue();
     const { pc, created } = fakePaperclip(def);
-    s.move("other", "today");
+    s.move("other", "active");
     // A weekly Monday rule whose run was due last Monday.
     const r = rule({ kind: "weekly", weekday: "monday", interval: 1 });
     const due = previousOccurrence(r, new Date(), TZ)!;
@@ -228,7 +229,7 @@ describe("recurring tasks", () => {
     expect(created[0]).toMatchObject({ assigneeUserId: ME, status: "todo", priority: "high", labelIds: [labels[0]!.id] });
     expect(String(created[0]!.description)).toContain(`<!-- source:recurring:PEN-1:${run!.occurrence} -->`);
     const p = s.placements();
-    expect(p.get(run!.outputId)!.bucket).toBe("today");
+    expect(p.get(run!.outputId)!.bucket).toBe("active");
     expect(p.get(run!.outputId)!.rank).toBeLessThan(p.get("other")!.rank);
     expect(s.recurring(def.id)!.nextRun! > new Date().toISOString()).toBe(true);
 

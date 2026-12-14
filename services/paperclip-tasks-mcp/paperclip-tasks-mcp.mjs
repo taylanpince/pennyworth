@@ -620,15 +620,15 @@ const TOOLS = {
   },
   task_schedule: {
     description:
-      "Assistant only, when the user asks in their own comment: on a date, move one of their tasks to a board column (default: the top of Today), e.g. \"bring this back on the 15th\". Resolve the user's words to a calendar date in their timezone first. A date of today moves it now; a later move by hand replaces the schedule. clear: true removes it.",
+      "Assistant only, when the user asks in their own comment: snooze one of their tasks until a date, e.g. \"bring this back on the 15th\". It leaves the board's columns until then and comes back on top of a column (default: In Progress, `active`). Resolve the user's words to a calendar date in their timezone first. A date of today moves it now; a move by hand ends the snooze. clear: true cancels it (the task is back where it was).",
     inputSchema: {
       type: "object",
       properties: {
         issue: { type: "string", description: "the task, e.g. PEN-12" },
         date: { type: "string", description: "YYYY-MM-DD, today or later, at most a year ahead" },
-        column: { type: "string", enum: ["today", "tomorrow", "later", "backlog", "triage"], description: "default today" },
+        column: { type: "string", enum: ["active", "later", "backlog", "triage"], description: "where it comes back; active is In Progress (the default)" },
         position: { type: "string", enum: ["top", "bottom"], description: "default top" },
-        clear: { type: "boolean", description: "remove the scheduled move instead" },
+        clear: { type: "boolean", description: "cancel the snooze instead" },
       },
       required: ["issue"],
       additionalProperties: false,
@@ -636,13 +636,15 @@ const TOOLS = {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     run: async ({ issue, date, column, position, clear }) => {
       await requireAssistant();
-      const body = clear ? { clear: true } : { date: String(date ?? ""), ...(column ? { bucket: column } : {}), ...(position ? { position } : {}) };
+      // Today and Tomorrow became In Progress (D-98): a run started before that may still name them.
+      const bucket = column === "today" || column === "tomorrow" ? "active" : column;
+      const body = clear ? { clear: true } : { date: String(date ?? ""), ...(bucket ? { bucket } : {}), ...(position ? { position } : {}) };
       return boardApi(`/internal/issues/${issueRef(issue)}/schedule`, body);
     },
   },
   task_recurring: {
     description:
-      "Assistant only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop it, or run it now. Each run, the Assistant follows the task's description as instructions and the result lands on top of the user's Today as a new task. Runs at 07:00 unless the user names a time. cadence is one of {kind: \"weekly\", weekday, interval?} (interval 2 = every other week), {kind: \"monthly_day\", day: 1-31 or \"last\", interval?} (interval 3 = quarterly), {kind: \"monthly_weekday\", nth: 1-4 or \"last\", weekday, interval?}. Weekdays are lowercase English names. repos: GitHub repositories (owner/name) the task's instructions name; their activity is collected for each run. Returns the rule in words and the next runs: tell the user.",
+      "Assistant only, when the user asks in their own comment: make one of their tasks recurring, or pause, resume, stop it, or run it now. Each run, the Assistant follows the task's description as instructions and the result lands on top of the user's In Progress column as a new task. Runs at 07:00 unless the user names a time. cadence is one of {kind: \"weekly\", weekday, interval?} (interval 2 = every other week), {kind: \"monthly_day\", day: 1-31 or \"last\", interval?} (interval 3 = quarterly), {kind: \"monthly_weekday\", nth: 1-4 or \"last\", weekday, interval?}. Weekdays are lowercase English names. repos: GitHub repositories (owner/name) the task's instructions name; their activity is collected for each run. Returns the rule in words and the next runs: tell the user.",
     inputSchema: {
       type: "object",
       properties: {
@@ -885,7 +887,7 @@ const TOOLS = {
   },
   board_overview: {
     description:
-      "Supervisor only: the user's whole board, column by column in their order (today, tomorrow, triage, backlog, later), top to bottom. Each task with where it came from (you = the user wrote it; slack, telegram, email, meeting, primer = made from other people's words; agent), its age and days since anything happened, labels, crew with their state, subtasks, and the start of its description. 'recent' lists your assignments so far (task, part, agent, when).",
+      "Supervisor only: the user's whole board, column by column in their order (active, which is In Progress, then backlog, later; never Triage, which the user hasn't sorted, or snoozed tasks, which they put away until a date), top to bottom. Each task with where it came from (you = the user wrote it; slack, telegram, email, meeting, primer = made from other people's words; agent), its age and days since anything happened, labels, crew with their state, subtasks, and the start of its description. 'recent' lists your assignments so far (task, part, agent, when).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async () => {

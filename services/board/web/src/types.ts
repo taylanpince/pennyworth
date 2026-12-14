@@ -1,6 +1,9 @@
-export type Bucket = "triage" | "today" | "tomorrow" | "later" | "backlog";
-export const BUCKETS: Bucket[] = ["triage", "today", "tomorrow", "later", "backlog"];
-export const BUCKET_NAMES: Record<Bucket, string> = { triage: "Triage", today: "Today", tomorrow: "Tomorrow", later: "Later", backlog: "Backlog" };
+/** The board's columns (D-98); `active` is In Progress, apart from Paperclip's own `in_progress` status. */
+export type Bucket = "triage" | "active" | "later" | "backlog";
+export const BUCKETS: Bucket[] = ["triage", "active", "later", "backlog"];
+export const BUCKET_NAMES: Record<Bucket, string> = { triage: "Triage", active: "In Progress", later: "Later", backlog: "Backlog" };
+/** A card in In Progress with nothing happening for this many days says so (D-98). */
+export const IDLE_DAYS = 7;
 
 export interface Label {
   id: string;
@@ -58,10 +61,11 @@ export interface Card {
   unread: boolean;
   createdAt: string;
   activityAt: string;
+  /** Snoozed (D-98): out of the columns until the date, then on top of `bucket`. */
   scheduled?: { date: string; bucket: Bucket };
   recurring?: { summary: string; nextRun: string | null; paused: boolean };
-  /** In Today: workdays carried over unfinished (D-28). */
-  carried?: number;
+  /** A snooze brought it back, and it hasn't been opened or moved since. */
+  back?: true;
   /** An agent is working on it now, or the runner has it queued. */
   working?: Working;
   /** The agents on the task (D-45). */
@@ -169,15 +173,14 @@ export interface Board {
   brief: { id: string; identifier: string; title: string; description: string } | null;
   done: Card[];
   recurring: Card[];
+  /** Snoozed tasks, soonest back first (D-98). */
+  snoozed: Card[];
   assignees: Assignee[];
   labels: Label[];
   prefix: string;
   timezone: string;
   /** Slack host → the ID its slack:// links need. */
   slackTeams: Record<string, string>;
-  /** The next workday, when Tomorrow rolls into Today (D-28). */
-  rollsOn: string;
-  rollsTomorrow: boolean;
   /** Agent sessions running now. */
   agentsActive: number;
   /** Google sign-in per account (D-36); null when the board can't ask. */

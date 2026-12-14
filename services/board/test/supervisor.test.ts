@@ -11,7 +11,7 @@ const crew: Assignee[] = [
 const issue = (fields: Partial<Issue> = {}) => ({ id: "t1", identifier: "PEN-1", title: "Fix the relayer retry", status: "todo", priority: "medium", labels: [], description: "Retry RPC calls.", createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-20T00:00:00Z", ...fields }) as Issue;
 const NOW = Date.parse("2026-11-22T12:00:00Z");
 const at = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
-const refusal = (over: Partial<Parameters<typeof supervisorRefusal>[0]> = {}) => supervisorRefusal({ issue: issue(), bucket: "today", agentName: "Ada", assignees: crew, parts: [], recent: [], now: NOW, ...over });
+const refusal = (over: Partial<Parameters<typeof supervisorRefusal>[0]> = {}) => supervisorRefusal({ issue: issue(), bucket: "active", agentName: "Ada", assignees: crew, parts: [], recent: [], now: NOW, ...over });
 
 describe("the supervisor's assignments", () => {
   it("allows a crew member by name on a task nobody's on", () => {
@@ -23,7 +23,8 @@ describe("the supervisor's assignments", () => {
     expect(refusal({ agentName: "Bob" })).toMatch(/no crew member is called Bob: Ada, Alfred/);
     expect(refusal({ agentName: "You" })).toMatch(/no crew member/);
     expect(refusal({ bucket: "triage" })).toMatch(/PEN-1 is in Triage/);
-    for (const bucket of ["tomorrow", "backlog", "later"] as const) expect(refusal({ bucket })).toBeUndefined();
+    for (const bucket of ["backlog", "later"] as const) expect(refusal({ bucket })).toBeUndefined();
+    expect(refusal({ snoozedUntil: "2026-12-01" })).toMatch(/PEN-1 is snoozed until 2026-12-01/);
     for (const name of ["needs-review", "recurring", "daily-brief", "hands-off"]) expect(refusal({ issue: issue({ labels: [{ id: "l", name, color: "" }] as Issue["labels"] }) })).toMatch(name);
     expect(refusal({ issue: issue({ description: "Board review.\n\n<!-- source:supervisor:2026-11-22 -->" }) })).toMatch(/your own report/);
     expect(refusal({ parts: [issue({ id: "p", identifier: "PEN-2", assigneeAgentId: "ada", status: "in_review" })] })).toMatch(/Ada is already on PEN-1 \(PEN-2\)/);
@@ -52,11 +53,11 @@ describe("the supervisor's assignments", () => {
 
   it("shows her every column but Triage in the user's order, with each card's crew and source", () => {
     const card = (id: string, extra: Partial<Card> = {}): Card => ({ id, identifier: id.toUpperCase(), title: id, status: "todo", priority: "medium", labels: [], assignee: "me", unread: false, createdAt: "2026-11-01T12:00:00Z", activityAt: "2026-11-20T12:00:00Z", ...extra });
-    const buckets = { triage: [card("pen-3")], today: [card("pen-1", { crew: [{ agent: "Ada", state: "working", issues: [] }] })], tomorrow: [], later: [card("pen-5")], backlog: [] };
+    const buckets = { triage: [card("pen-3")], active: [card("pen-1", { crew: [{ agent: "Ada", state: "working", issues: [] }] })], later: [card("pen-5")], backlog: [] };
     const view = supervisorView(buckets, new Map([["pen-1", issue({ id: "pen-1", description: "Do it <!-- source:slack:C:1.2 -->" })]]), NOW);
-    expect(view.map((c) => c.column)).toEqual(["today", "tomorrow", "backlog", "later"]);
+    expect(view.map((c) => c.column)).toEqual(["active", "backlog", "later"]);
     expect(view[0]!.tasks[0]).toMatchObject({ task: "PEN-1", from: "slack", age_days: 21, idle_days: 2, crew: [{ agent: "Ada", state: "working" }], description: "Do it" });
-    expect(view[3]!.tasks[0]).toMatchObject({ task: "PEN-5", from: "unknown" });
+    expect(view[2]!.tasks[0]).toMatchObject({ task: "PEN-5", from: "unknown" });
     expect(JSON.stringify(view)).not.toContain("PEN-3");
   });
 });

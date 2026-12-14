@@ -91,11 +91,11 @@ test("creates, moves and closes tasks; refuses unknown buckets before calling", 
   });
   signedIn(h.dir);
   await h.go("new", "Port", "the", "job", "-d", "from the factory", "--bucket", "today");
-  await h.go("move", "PEN-20", "tomorrow", "--bottom");
+  await h.go("move", "PEN-20", "tomorrow", "--bottom"); // the old columns' names mean In Progress
   await h.go("done", "PEN-20");
   assert.deepEqual(h.calls.map((c) => [c.key, c.body]), [
-    ["POST /api/issues", { title: "Port the job", description: "from the factory", bucket: "today" }],
-    ["POST /api/issues/PEN-20/move", { bucket: "tomorrow", position: "bottom" }],
+    ["POST /api/issues", { title: "Port the job", description: "from the factory", bucket: "active" }],
+    ["POST /api/issues/PEN-20/move", { bucket: "active", position: "bottom" }],
     ["PATCH /api/issues/PEN-20", { status: "done" }],
   ]);
   assert.match(h.out.at(-1), /PEN-20: done/);
@@ -112,10 +112,11 @@ test("PENNY_URL and PENNY_TOKEN win over the saved sign-in; a 401 says how to si
 test("shows the board's columns with the crew by name", () => {
   const text = renderBoard({
     assignees: [{ key: "a1", name: "Engineer", persona: { name: "Ada" } }],
-    buckets: { triage: [], today: [{ identifier: "PEN-3", title: "Fix CI", status: "in_progress", unread: true, crew: [{ agent: "a1", state: "working" }] }], tomorrow: [], later: [], backlog: [] },
+    buckets: { triage: [], active: [{ identifier: "PEN-3", title: "Fix CI", status: "in_progress", unread: true, crew: [{ agent: "a1", state: "working" }] }], later: [], backlog: [] },
     recurring: [],
+    snoozed: [{ identifier: "PEN-4", title: "Renew cert", status: "todo", unread: false, scheduled: { date: "2026-12-20", bucket: "active" } }],
   });
-  assert.equal(text, "Today (1)\n* PEN-3     Fix CI  (in progress · Ada: working)");
+  assert.equal(text, "In Progress (1)\n* PEN-3     Fix CI  (in progress · Ada: working)\n\nSnoozed (1)\n  PEN-4     Renew cert  (todo · snoozed until 2026-12-20)");
 });
 
 test("names a deployment after its host, or 'local' for an address", async () => {
@@ -128,4 +129,19 @@ test("names a deployment after its host, or 'local' for an address", async () =>
 test("keeps escape sequences in task text away from the terminal", async () => {
   const { plain } = await import("../penny.mjs");
   assert.equal(plain("ok\u001b]52;c;cGF5bG9hZA==\u0007 done\n\tnext"), "ok]52;c;cGF5bG9hZA== done\n\tnext");
+});
+
+test("searches every task, closed ones too", async () => {
+  let asked;
+  const h = harness({
+    "GET /api/search": (_b, calls) => {
+      asked = calls.at(-1);
+      return { tasks: [{ identifier: "PEN-41", title: "Reply to the vendor about the renewal", status: "done", unread: false }] };
+    },
+  });
+  signedIn(h.dir);
+  await h.go("search", "renewal", "discount");
+  assert.equal(asked.key, "GET /api/search");
+  assert.match(h.out[0], /PEN-41 .*renewal.*\(done\)/);
+  await assert.rejects(h.go("search"), Usage);
 });

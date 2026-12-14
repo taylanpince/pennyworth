@@ -6,8 +6,11 @@ import { MemoryStore } from "./memory.js";
 import { StatsStore } from "./stats.js";
 import type { Rule } from "./recurrence.js";
 
-/** The board's own columns. Paperclip has no ordering or buckets, so these live here (D-22). */
-export const BUCKETS = ["triage", "today", "tomorrow", "later", "backlog"] as const;
+/**
+ * The board's own columns. Paperclip has no ordering or buckets, so these live here (D-22). `active` is
+ * In Progress (D-98): named apart from Paperclip's `in_progress` status, which the board shows too.
+ */
+export const BUCKETS = ["triage", "active", "later", "backlog"] as const;
 export type Bucket = (typeof BUCKETS)[number];
 export const isBucket = (b: unknown): b is Bucket => typeof b === "string" && (BUCKETS as readonly string[]).includes(b);
 
@@ -17,8 +20,8 @@ export const localDate = (tz: string, at = new Date()) => new Intl.DateTimeForma
 export interface Placement {
   bucket: Bucket;
   rank: number;
-  /** How many rollovers the task has stayed in Today through, unfinished (0 once it's moved or kept). */
-  carried: number;
+  /** When a snooze brought it back (D-98), until it's moved again; null otherwise. */
+  wokeAt: string | null;
 }
 
 export interface NewIssue {
@@ -86,7 +89,7 @@ const toRun = (r: RunRow): RecurringRun => ({
   claimedAt: r.claimed_at,
 });
 
-/** Bucket and rank per Paperclip issue, read markers, the rollover date, scheduled moves and recurring tasks. */
+/** Bucket and rank per Paperclip issue, read markers, snoozes (scheduled moves) and recurring tasks. */
 export class Store {
   private db: DatabaseSync;
   /** Memories and past tasks (D-61), in the same database file (so the backup has them). */
@@ -110,7 +113,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS recurring_runs (issue_id TEXT NOT NULL, occurrence TEXT NOT NULL, output_id TEXT NOT NULL, output_identifier TEXT NOT NULL, since TEXT NOT NULL, until TEXT NOT NULL, previous TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, claimed_at TEXT NOT NULL, PRIMARY KEY (issue_id, occurrence));
     `);
     const columns = (this.db.prepare("PRAGMA table_info(placements)").all() as { name: string }[]).map((c) => c.name);
+    // `carried` (D-28's rollover count) is no longer read; the column stays for older databases.
     if (!columns.includes("carried")) this.db.exec("ALTER TABLE placements ADD COLUMN carried INTEGER NOT NULL DEFAULT 0");
+    if (!columns.includes("woke_at")) this.db.exec("ALTER TABLE placements ADD COLUMN woke_at TEXT");
+    this.migrateColumns();
     // CLI tokens (D-91) are sessions of their own kind: what they write is a local agent's, never the user's word.
     const sessionColumns = (this.db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map((c) => c.name);
     if (!sessionColumns.includes("kind")) this.db.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'device'");
@@ -146,9 +152,27 @@ export class Store {
     this.setMeta("hidden_banners", JSON.stringify(all));
   }
 
+  /**
+   * Today and Tomorrow become In Progress (D-98), once: Today's order first, Tomorrow's below it. Scheduled
+   * moves to either now go to In Progress, and the rollover's date is dropped.
+   */
+  private migrateColumns(): void {
+    if (this.meta("columns") === "d98") return;
+    this.tx(() => {
+      const max = (this.db.prepare("SELECT MAX(rank) AS m FROM placements WHERE bucket = 'today'").get() as { m: number | null }).m ?? -1;
+      const rows = this.db.prepare("SELECT issue_id FROM placements WHERE bucket = 'tomorrow' ORDER BY rank").all() as { issue_id: string }[];
+      const stmt = this.db.prepare("UPDATE placements SET bucket = 'active', rank = ? WHERE issue_id = ?");
+      rows.forEach((r, i) => stmt.run(max + 1 + i, r.issue_id));
+      this.db.exec("UPDATE placements SET bucket = 'active' WHERE bucket = 'today'");
+      this.db.exec("UPDATE scheduled_moves SET bucket = 'active' WHERE bucket IN ('today', 'tomorrow')");
+      this.db.exec("DELETE FROM meta WHERE key = 'rollover_date'");
+      this.setMeta("columns", "d98");
+    });
+  }
+
   placements(): Map<string, Placement> {
-    const rows = this.db.prepare("SELECT issue_id, bucket, rank, carried FROM placements").all() as { issue_id: string; bucket: string; rank: number; carried: number }[];
-    return new Map(rows.filter((r) => isBucket(r.bucket)).map((r) => [r.issue_id, { bucket: r.bucket as Bucket, rank: r.rank, carried: r.carried }]));
+    const rows = this.db.prepare("SELECT issue_id, bucket, rank, woke_at FROM placements").all() as { issue_id: string; bucket: string; rank: number; woke_at: string | null }[];
+    return new Map(rows.filter((r) => isBucket(r.bucket)).map((r) => [r.issue_id, { bucket: r.bucket as Bucket, rank: r.rank, wokeAt: r.woke_at }]));
   }
 
   /** New tasks land at the top of Triage, newest first (Paperclip backlog tasks go to Backlog). */
@@ -171,12 +195,12 @@ export class Store {
 
   /**
    * The full new order of one bucket (after a drag): ranks 0..n-1, moving tasks into it as needed.
-   * Reordering keeps a task's carried-over count; arriving from another column resets it.
+   * Reordering keeps a task's "back from snooze" mark; arriving from another column drops it.
    */
   setOrder(bucket: Bucket, ids: string[]): void {
     const now = new Date().toISOString();
     const stmt = this.db.prepare(
-      "INSERT INTO placements (issue_id, bucket, rank, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(issue_id) DO UPDATE SET carried = CASE WHEN placements.bucket = excluded.bucket THEN placements.carried ELSE 0 END, bucket = excluded.bucket, rank = excluded.rank, updated_at = excluded.updated_at",
+      "INSERT INTO placements (issue_id, bucket, rank, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(issue_id) DO UPDATE SET woke_at = CASE WHEN placements.bucket = excluded.bucket THEN placements.woke_at ELSE NULL END, bucket = excluded.bucket, rank = excluded.rank, updated_at = excluded.updated_at",
     );
     const before = this.placements();
     this.tx(() =>
@@ -188,9 +212,12 @@ export class Store {
     );
   }
 
-  // ---------------------------------------------------------------- scheduled moves (D-25)
+  // ---------------------------------------------------------------- snoozes: scheduled moves (D-25, D-98)
 
-  /** On `date` (local), move the task to the top or bottom of `bucket`. One schedule per task. */
+  /**
+   * Snooze: on `date` (local), move the task to the top or bottom of `bucket`. One per task. Until then
+   * the task is out of the columns, in the Snoozed panel (the board leaves it out of its column).
+   */
   schedule(issueId: string, date: string, bucket: Bucket, position: "top" | "bottom" = "top"): void {
     this.db
       .prepare(
@@ -208,12 +235,19 @@ export class Store {
     return new Map(rows.filter((r) => isBucket(r.bucket)).map((r) => [r.issue_id, { date: r.date, bucket: r.bucket as Bucket, position: r.position === "bottom" ? "bottom" : "top" }]));
   }
 
-  /** Apply the moves due on or before `today` (catching up after downtime). Returns the moved task ids. */
+  /**
+   * Wake the snoozes due on or before `today` (catching up after downtime), marked as back from snooze
+   * until they're moved again. Returns the woken task ids.
+   */
   applySchedules(today: string): string[] {
     const due = this.db.prepare("SELECT issue_id, bucket, position FROM scheduled_moves WHERE date <= ? ORDER BY date, created_at").all(today) as { issue_id: string; bucket: string; position: string }[];
+    const now = new Date().toISOString();
     this.tx(() => {
       for (const r of due) {
-        if (isBucket(r.bucket)) this.put(r.issue_id, r.bucket, r.position === "bottom" ? "bottom" : "top");
+        if (isBucket(r.bucket)) {
+          this.put(r.issue_id, r.bucket, r.position === "bottom" ? "bottom" : "top");
+          this.db.prepare("UPDATE placements SET woke_at = ? WHERE issue_id = ?").run(now, r.issue_id);
+        }
         this.unschedule(r.issue_id);
       }
     });
@@ -325,50 +359,6 @@ export class Store {
   /** The output task of the latest run so far (the next run builds on it). */
   lastOutput(issueId: string): string | undefined {
     return (this.db.prepare("SELECT output_identifier FROM recurring_runs WHERE issue_id = ? ORDER BY until DESC LIMIT 1").get(issueId) as { output_identifier: string } | undefined)?.output_identifier;
-  }
-
-  /**
-   * Rollover: on the first check of a new workday (D-28), Tomorrow joins Today below what's already
-   * there. Unfinished Today tasks stay on top and count one more day carried over. Days off don't
-   * roll over, so Friday's Tomorrow lands on Monday. Returns how many tasks moved.
-   */
-  rollover(today: string, workday = true): number {
-    const last = this.meta("rollover_date");
-    if (last === today || !workday) return 0;
-    let moved = 0;
-    this.tx(() => {
-      if (last && last < today) {
-        this.db.prepare("UPDATE placements SET carried = carried + 1 WHERE bucket = 'today'").run();
-        const max = (this.db.prepare("SELECT MAX(rank) AS m FROM placements WHERE bucket = 'today'").get() as { m: number | null }).m ?? -1;
-        const rows = this.db.prepare("SELECT issue_id FROM placements WHERE bucket = 'tomorrow' ORDER BY rank").all() as { issue_id: string }[];
-        const stmt = this.db.prepare("UPDATE placements SET bucket = 'today', rank = ?, carried = 0, updated_at = ? WHERE issue_id = ?");
-        const now = new Date().toISOString();
-        rows.forEach((r, i) => stmt.run(max + 1 + i, now, r.issue_id));
-        moved = rows.length;
-      }
-      this.setMeta("rollover_date", today);
-    });
-    return moved;
-  }
-
-  /** Today's carried-over tasks, top first. */
-  carried(): string[] {
-    return (this.db.prepare("SELECT issue_id FROM placements WHERE bucket = 'today' AND carried > 0 ORDER BY rank").all() as { issue_id: string }[]).map((r) => r.issue_id);
-  }
-
-  /** Keep the carried-over tasks in Today: they count as planned for today from now on. */
-  keepCarried(): number {
-    return Number(this.db.prepare("UPDATE placements SET carried = 0 WHERE bucket = 'today' AND carried > 0").run().changes);
-  }
-
-  /** Move the given tasks, in order, to the top of another column (like moving each by hand). */
-  moveAll(ids: string[], bucket: Bucket): void {
-    this.tx(() => {
-      for (const id of [...ids].reverse()) {
-        this.put(id, bucket, "top");
-        this.unschedule(id);
-      }
-    });
   }
 
   seenAt(issueId: string): string {
@@ -496,7 +486,7 @@ export class Store {
     const agg = position === "top" ? "MIN(rank) - 1" : "MAX(rank) + 1";
     const rank = (this.db.prepare(`SELECT ${agg} AS r FROM placements WHERE bucket = ? AND issue_id != ?`).get(bucket, issueId) as { r: number | null }).r ?? 0;
     this.db
-      .prepare("INSERT INTO placements (issue_id, bucket, rank, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(issue_id) DO UPDATE SET bucket = excluded.bucket, rank = excluded.rank, carried = 0, updated_at = excluded.updated_at")
+      .prepare("INSERT INTO placements (issue_id, bucket, rank, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(issue_id) DO UPDATE SET bucket = excluded.bucket, rank = excluded.rank, woke_at = NULL, updated_at = excluded.updated_at")
       .run(issueId, bucket, rank, new Date().toISOString());
   }
 

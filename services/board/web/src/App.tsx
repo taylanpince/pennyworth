@@ -36,11 +36,13 @@ type Route = { kind: "board" } | { kind: "task"; ref: string; focus?: string } |
 
 const HINTS: Record<Bucket, string> = {
   triage: "New tasks land here",
-  today: "",
-  tomorrow: "Rolls into Today",
-  later: "This week or so",
-  backlog: "Someday",
+  active: "What you're on",
+  later: "Will do, not now",
+  backlog: "Maybe, someday",
 };
+
+/** On a phone, a tab per column, and Snoozed when anything is (D-98). */
+type Tab = Bucket | "snoozed";
 
 const isBucket = (id: unknown) => (BUCKETS as string[]).includes(String(id));
 
@@ -141,9 +143,10 @@ export function App() {
   const [query, setQuery] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [showRecurring, setShowRecurring] = useState(false);
+  const [showSnoozed, setShowSnoozed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [tab, setTab] = useState<Bucket>("today");
+  const [tab, setTab] = useState<Tab>("active");
   const [view, setViewState] = useState<View>(savedView);
   const setView = useCallback((v: View) => {
     setViewState(v);
@@ -181,7 +184,7 @@ export function App() {
       setSlackTeams(b.slackTeams ?? {});
       const seen = readNow(read.current);
       const buckets = mapItems(b.buckets, seen);
-      setBoard({ ...b, buckets, done: b.done.map(seen), recurring: b.recurring.map(seen) });
+      setBoard({ ...b, buckets, done: b.done.map(seen), recurring: b.recurring.map(seen), snoozed: b.snoozed.map(seen) });
       setError("");
       setNeedsPairing(false);
       if (force || Date.now() > holdUntil.current) setItems(buckets);
@@ -223,16 +226,16 @@ export function App() {
     read.current = [...read.current.filter((r) => r.ref !== openRef && r.until > Date.now()), { ref: openRef, until: Infinity }];
     const seen = readNow(read.current);
     setItems((cur) => (cur ? mapItems(cur, seen) : cur));
-    setBoard((b) => (b ? { ...b, buckets: mapItems(b.buckets, seen), done: b.done.map(seen), recurring: b.recurring.map(seen) } : b));
+    setBoard((b) => (b ? { ...b, buckets: mapItems(b.buckets, seen), done: b.done.map(seen), recurring: b.recurring.map(seen), snoozed: b.snoozed.map(seen) } : b));
     return () => void (read.current = read.current.map((r) => (r.ref === openRef ? { ...r, until: Date.now() + 15_000 } : r)));
   }, [openRef]);
 
-  // Mobile starts on Triage when there's something to sort, else Today.
+  // Mobile starts on Triage when there's something to sort, else In Progress.
   const startedTab = useRef(false);
   useEffect(() => {
     if (items && !startedTab.current) {
       startedTab.current = true;
-      setTab(items.triage.length ? "triage" : "today");
+      setTab(items.triage.length ? "triage" : "active");
     }
   }, [items]);
 
@@ -244,6 +247,9 @@ export function App() {
   async function moveCard(id: string, to: Bucket, position: "top" | "bottom" = "top") {
     const cur = itemsRef.current;
     const from = bucketOf(id);
+    // A snoozed task isn't in a column: moving it wakes it.
+    const snoozed = !from ? board?.snoozed.find((c) => c.id === id) : undefined;
+    if (snoozed) return wakeCard(snoozed, to);
     if (!cur || !from) return;
     const card = cur[from].find((c) => c.id === id)!;
     if (from !== to) {
@@ -259,22 +265,41 @@ export function App() {
     }
   }
 
-  /** Snooze: into Backlog now, back on top of Today on `date` (D-25). Undo puts it back where it was. */
+  /**
+   * Snooze (D-98): out of its column until `date`, then back on top of In Progress. Snoozing again
+   * changes the date. Undo cancels it, and the task is back where it was.
+   */
   async function snoozeCard(id: string, date: string) {
     const cur = itemsRef.current;
     const from = bucketOf(id);
     if (cur && from) {
-      const card = { ...cur[from].find((c) => c.id === id)!, scheduled: { date, bucket: "today" as Bucket }, carried: undefined };
+      const card = { ...cur[from].find((c) => c.id === id)!, scheduled: { date, bucket: "active" as Bucket }, back: undefined };
       hold();
-      setItems(from === "backlog" ? { ...cur, backlog: cur.backlog.map((c) => (c.id === id ? card : c)) } : { ...cur, [from]: cur[from].filter((c) => c.id !== id), backlog: [card, ...cur.backlog] });
+      setItems({ ...cur, [from]: cur[from].filter((c) => c.id !== id) });
+      setBoard((b) => (b ? { ...b, snoozed: [...b.snoozed.filter((c) => c.id !== id), card].sort((x, y) => x.scheduled!.date.localeCompare(y.scheduled!.date)) } : b));
     }
     try {
-      await api.schedule(id, { date, bucket: "today", park: "backlog" });
+      await api.schedule(id, { date, bucket: "active" });
       const day = new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
-      toast(`Snoozed until ${day}`, from ? { label: "Undo", run: () => void api.move(id, from).then(() => refresh(true)) } : undefined);
+      toast(`Snoozed until ${day}`, from ? { label: "Undo", run: () => void api.schedule(id, { clear: true }).then(() => refresh(true)) } : undefined);
       void refresh(true);
     } catch (e) {
       toast(`Couldn't snooze: ${(e as Error).message}`);
+      void refresh(true);
+    }
+  }
+
+  /** Wake a snoozed task now, to the top of a column (a move by hand ends the snooze). */
+  async function wakeCard(card: Card, to: Bucket) {
+    hold();
+    setBoard((b) => (b ? { ...b, snoozed: b.snoozed.filter((c) => c.id !== card.id) } : b));
+    setItems((cur) => (cur ? { ...cur, [to]: [{ ...card, scheduled: undefined }, ...cur[to]] } : cur));
+    try {
+      await api.move(card.id, to, "top");
+      toast(`Moved to ${BUCKET_NAMES[to]}`);
+      void refresh(true);
+    } catch (e) {
+      toast(`Couldn't move: ${(e as Error).message}`);
       void refresh(true);
     }
   }
@@ -327,24 +352,6 @@ export function App() {
       void refresh(true);
     } catch (e) {
       toast(`Couldn't merge: ${(e as Error).message}`);
-      void refresh(true);
-    }
-  }
-
-  /** All of Today's carried-over tasks at once (D-28): keep them for today, or move them on. */
-  async function carriedAction(action: "keep" | "tomorrow" | "later") {
-    const cur = itemsRef.current;
-    if (!cur) return;
-    const carried = cur.today.filter((c) => c.carried);
-    hold();
-    if (action === "keep") setItems({ ...cur, today: cur.today.map((c) => ({ ...c, carried: undefined })) });
-    else setItems({ ...cur, today: cur.today.filter((c) => !c.carried), [action]: [...carried.map((c) => ({ ...c, carried: undefined })), ...cur[action]] });
-    try {
-      const { count } = await api.carried(action);
-      toast(action === "keep" ? "Kept for today" : `Moved ${count} to ${BUCKET_NAMES[action]}`);
-      void refresh(true);
-    } catch (e) {
-      toast(`Couldn't update: ${(e as Error).message}`);
       void refresh(true);
     }
   }
@@ -423,11 +430,27 @@ export function App() {
 
   // ---------------------------------------------------------------- keyboard
 
-  const visibleBuckets: Bucket[] = mobile ? [tab] : BUCKETS;
+  const visibleBuckets: Bucket[] = mobile ? (tab === "snoozed" ? [] : [tab]) : BUCKETS;
   const filtered = useMemo(() => {
     if (!items) return null;
     return Object.fromEntries(BUCKETS.map((b) => [b, items[b].filter((c) => matches(c, query))])) as Items;
   }, [items, query]);
+
+  // Search reaches every task, closed ones too (the board only holds 48 hours of those): asked of the
+  // server once typing pauses, and shown in its own column, without the cards already on the board.
+  const [found, setFound] = useState<{ q: string; tasks: Card[] } | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 3) return setFound(null);
+    let live = true;
+    const t = setTimeout(() => {
+      api.search(q).then((r) => live && setFound({ q, tasks: r.tasks }), () => live && setFound({ q, tasks: [] }));
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -467,6 +490,7 @@ export function App() {
       if (view !== "board") return;
       if (k === "d") return setShowDone((s) => !s);
       if (k === "r") return setShowRecurring((s) => !s);
+      if (k === "s") return setShowSnoozed((s) => !s);
       if (k === "j" || k === "ArrowDown") {
         e.preventDefault();
         if (e.shiftKey && p) return void reorder(lists[p.b][p.i]!.id, 1);
@@ -529,7 +553,7 @@ export function App() {
 
   const active = activeId ? BUCKETS.flatMap((b) => items[b]).find((c) => c.id === activeId) : undefined;
   // Agents waiting on you (D-45): a question or result to read, a stuck run, or a proposal to approve.
-  const waiting = [...BUCKETS.flatMap((b) => items[b]), ...board.recurring].flatMap((c) => (c.crew ?? []).filter((m) => m.state === "needs" || m.state === "failed" || m.state === "proposed").map((m) => `${c.identifier}/${memberIssue(m)}`));
+  const waiting = [...BUCKETS.flatMap((b) => items[b]), ...board.recurring, ...board.snoozed].flatMap((c) => (c.crew ?? []).filter((m) => m.state === "needs" || m.state === "failed" || m.state === "proposed").map((m) => `${c.identifier}/${memberIssue(m)}`));
   const counts = Object.fromEntries(BUCKETS.map((b) => [b, items[b].length])) as Record<Bucket, number>;
   const mergeTargets = BUCKETS.flatMap((b) => items[b]).filter((c) => c.assignee === "me" && !c.recurring);
   const openCard = (c: Card) => {
@@ -574,6 +598,11 @@ export function App() {
         {view === "board" && !mobile && (
           <div className="show-group" role="group" aria-label="Show columns">
             <span className="show-label">Show</span>
+            {board.snoozed.length > 0 && (
+              <button className={showSnoozed ? "on" : ""} aria-pressed={showSnoozed} onClick={() => setShowSnoozed(!showSnoozed)} title="Snoozed tasks (s)">
+                Snoozed <span className="btn-count">{board.snoozed.length}</span>
+              </button>
+            )}
             {board.recurring.length > 0 && (
               <button className={showRecurring ? "on" : ""} aria-pressed={showRecurring} onClick={() => setShowRecurring(!showRecurring)} title="Recurring tasks (r)">
                 Recurring
@@ -655,6 +684,12 @@ export function App() {
               {counts[b] > 0 && <span className="count">{counts[b]}</span>}
             </button>
           ))}
+          {(board.snoozed.length > 0 || tab === "snoozed") && (
+            <button className={tab === "snoozed" ? "on" : ""} onClick={() => setTab("snoozed")}>
+              Snoozed
+              {board.snoozed.length > 0 && <span className="count">{board.snoozed.length}</span>}
+            </button>
+          )}
         </nav>
       )}
 
@@ -679,19 +714,43 @@ export function App() {
               onMerge={(c, into) => void mergeCard(c, into)}
               mergeTargets={mergeTargets}
               onAdd={(title) => addTask(title, b)}
-              onCarried={b === "today" ? (action) => void carriedAction(action) : undefined}
               addRef={b === "triage" ? addRef : undefined}
               timezone={board.timezone}
             />
           ))}
           <DragOverlay dropAnimation={null}>{active && <CardView card={active} assignees={board.assignees} overlay onOpen={() => {}} />}</DragOverlay>
         </DndContext>
+        {(mobile ? tab === "snoozed" : showSnoozed) && (
+          <section className="column column-snoozed">
+            <header className="col-head">
+              <h2>Snoozed</h2>
+              <span className="count">{board.snoozed.length}</span>
+              <span className="hint">Back on the day</span>
+            </header>
+            <div className="col-body">
+              {board.snoozed.filter((c) => matches(c, query)).map((c) => (
+                <CardView
+                  key={c.id}
+                  card={c}
+                  assignees={board.assignees}
+                  selected={c.id === selected}
+                  onOpen={openCard}
+                  onDone={markDone}
+                  onMove={(card, to) => void wakeCard(card, to)}
+                  onSnooze={(card, date) => void snoozeCard(card.id, date)}
+                  timezone={board.timezone}
+                />
+              ))}
+              {!board.snoozed.length && <p className="empty">Nothing snoozed.</p>}
+            </div>
+          </section>
+        )}
         {showRecurring && (
           <section className="column column-done">
             <header className="col-head">
               <h2>Recurring</h2>
               <span className="count">{board.recurring.length}</span>
-              <span className="hint">Runs land on top of Today</span>
+              <span className="hint">Runs land on top of In Progress</span>
             </header>
             <div className="col-body">
               {board.recurring.filter((c) => matches(c, query)).map((c) => (
@@ -716,6 +775,26 @@ export function App() {
             </div>
           </section>
         )}
+        {query.trim().length >= 3 && (() => {
+          const onBoard = new Set([...BUCKETS.flatMap((b) => items[b]), ...board.snoozed, ...board.recurring, ...(showDone ? board.done : [])].map((c) => c.id));
+          const rest = (found?.tasks ?? []).filter((c) => !onBoard.has(c.id));
+          const searching = found?.q !== query.trim();
+          return (
+            <section className="column column-done">
+              <header className="col-head">
+                <h2>Everywhere</h2>
+                {!searching && <span className="count">{rest.length}</span>}
+                <span className="hint">All tasks, closed too</span>
+              </header>
+              <div className="col-body">
+                {rest.map((c) => (
+                  <CardView key={c.id} card={c} assignees={board.assignees} closed={c.status === "done" || c.status === "cancelled"} onOpen={openCard} />
+                ))}
+                {!rest.length && <p className="empty">{searching ? "Searching…" : "Nothing else matches."}</p>}
+              </div>
+            </section>
+          );
+        })()}
       </main>
       </>}
 
@@ -803,22 +882,15 @@ interface ColumnProps {
   onMerge: (c: Card, into: Card) => void;
   mergeTargets: Card[];
   onAdd: (title: string) => Promise<void>;
-  onCarried?: (action: "keep" | "tomorrow" | "later") => void;
   addRef?: React.RefObject<HTMLInputElement | null>;
   timezone: string;
 }
 
-function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, mergeTargets, onAdd, onCarried, addRef, timezone }: ColumnProps) {
+function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, onDone, onMove, onSnooze, onMerge, mergeTargets, onAdd, addRef, timezone }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id: bucket });
   const [adding, setAdding] = useState(bucket === "triage");
   const [title, setTitle] = useState("");
-  const hint =
-    bucket === "today"
-      ? new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: timezone })
-      : bucket === "tomorrow" && !board.rollsTomorrow
-        ? `Rolls into Today on ${new Date(`${board.rollsOn}T12:00:00`).toLocaleDateString(undefined, { weekday: "long" })}`
-        : HINTS[bucket];
-  const carried = onCarried ? cards.filter((c) => c.carried).length : 0;
+  const hint = HINTS[bucket];
   async function submit() {
     const t = title.trim();
     if (!t) return;
@@ -862,24 +934,6 @@ function Column({ bucket, cards, total, board, selected, dragDisabled, onOpen, o
         </form>
       )}
       <div className="col-body" ref={setNodeRef}>
-        {carried > 0 && (
-          <div className="carried-bar" title="Left unfinished from earlier days: keep them for today, or move them on">
-            <span className="carried-text">
-              <b>{carried}</b> carried over
-            </span>
-            <span className="carried-actions">
-              <button className="btn" title="Keep them for today" onClick={() => onCarried!("keep")}>
-                Keep
-              </button>
-              <button className="btn" title="Move them to Tomorrow" onClick={() => onCarried!("tomorrow")}>
-                → Tomorrow
-              </button>
-              <button className="btn" title="Move them to Later" onClick={() => onCarried!("later")}>
-                → Later
-              </button>
-            </span>
-          </div>
-        )}
         <SortableContext id={bucket} items={cards.map((c) => c.id)} strategy={verticalListSortingStrategy}>
           {cards.map((c) => (
             <SortableCard
@@ -911,7 +965,7 @@ function Help() {
     ["h / l  ← →", "Previous / next column"],
     ["Enter", "Open task"],
     ["e", "Done"],
-    ["1 – 5", "Move to Triage, Today, Tomorrow, Later, Backlog"],
+    ["1 – 4", "Move to Triage, In Progress, Later, Backlog"],
     ["m", "Merge into another task"],
     ["J / K  ⇧↓ ⇧↑", "Move down / up in the column"],
     ["c", "New task, for you or someone in the crew (lands in Triage)"],
@@ -919,6 +973,7 @@ function Help() {
     ["b", "Today's brief"],
     ["d", "Board: show recently done"],
     ["r", "Board: show recurring tasks"],
+    ["s", "Board: show snoozed tasks"],
     ["a", "Crew: who is working on what"],
     ["⌘↵", "Send reply / save description"],
     ["Esc", "Close"],
@@ -937,7 +992,7 @@ function Help() {
             </div>
           ))}
         </dl>
-        <p className="muted small">Drag cards to rank them; Tomorrow moves into Today at the start of the next workday, below what's left over. Open a task to bring it back on a date or make it repeat.</p>
+        <p className="muted small">Drag cards to rank them; nothing moves on its own. Snooze a task to put it away until a date: it comes back on top of In Progress. Open a task to make it repeat.</p>
       </div>
     </div>
   );
