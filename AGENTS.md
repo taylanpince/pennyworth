@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-99) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-100) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -24,7 +24,8 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
     ├── paperclip            pinned ghcr image with our patches (services/paperclip, D-79), 127.0.0.1:3100, Codex agents inside
     ├── ops-mcp              TypeScript: transcripts, matcher, vault writer, routing, review replies, tasks; reference docs (D-38);
     │                        the user's writing voice guide, lessons added on their word (D-47)
-    ├── google-workspace-mcp read-only Calendar/Drive/Docs/Gmail, multi-account; sign-in state and board reconnect (D-36)
+    ├── google-workspace-mcp read-only Calendar/Drive/Docs/Gmail, multi-account; sign-in state and board reconnect (D-36);
+    │                        Gmail attachments for the board, which puts them on an agent's part (D-100)
     ├── calendar-mcp         the Assistant's events on the user's own calendar, guests and Meet,
     │                        changes only to events it made, free/busy; the main Google sign-in's primary account (read-only
     │                        mount, write scopes on that account only); every write checked by the board
@@ -220,6 +221,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 - **Refresh tokens die after 7 days while the OAuth consent screen is in Testing** (2026-10-12: both accounts, 17 hours of silent `invalid_grant` before anyone noticed). The board now shows a banner with Reconnect, and the healthcheck checks every account (D-36). The cure is publishing the consent screen to In production.
 - **Re-consent can silently switch accounts.** Re-running `scripts/google-auth.sh` once signed in as a secondary account and switched Calendar away from the work account. Credentials are now multi-account with an explicit primary (`--email … --primary` for the work account). Calendar and meeting docs use the primary; Gmail and Drive span all accounts.
+- **Gmail's `attachmentId` changes on every read** of the message, so attachments are named by MIME `part` ("1", "2.1") and the id is looked up afresh (D-100). Never hand an attachment's bytes to an agent: the board attaches it to the agent's part.
 - **Multi-tab Docs** need the Docs API (`documents.get` with `includeTabsContent`). Drive's text export only returns the first tab; `docs_read` falls back to it.
 - **Meet/Gemini titles carry the organizer's timezone** ("09:30 EDT"). `parseMeetDocTitle` maps the abbreviations; extend `TZ_ABBREVIATIONS` if a new one shows up.
 
