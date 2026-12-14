@@ -130,3 +130,18 @@ test("keeps escape sequences in task text away from the terminal", async () => {
   const { plain } = await import("../penny.mjs");
   assert.equal(plain("ok\u001b]52;c;cGF5bG9hZA==\u0007 done\n\tnext"), "ok]52;c;cGF5bG9hZA== done\n\tnext");
 });
+
+test("searches every task, closed ones too", async () => {
+  let asked;
+  const h = harness({
+    "GET /api/search": (_b, calls) => {
+      asked = calls.at(-1);
+      return { tasks: [{ identifier: "PEN-41", title: "Reply to the vendor about the renewal", status: "done", unread: false }] };
+    },
+  });
+  signedIn(h.dir);
+  await h.go("search", "renewal", "discount");
+  assert.equal(asked.key, "GET /api/search");
+  assert.match(h.out[0], /PEN-41 .*renewal.*\(done\)/);
+  await assert.rejects(h.go("search"), Usage);
+});

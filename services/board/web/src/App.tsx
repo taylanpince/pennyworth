@@ -436,6 +436,22 @@ export function App() {
     return Object.fromEntries(BUCKETS.map((b) => [b, items[b].filter((c) => matches(c, query))])) as Items;
   }, [items, query]);
 
+  // Search reaches every task, closed ones too (the board only holds 48 hours of those): asked of the
+  // server once typing pauses, and shown in its own column, without the cards already on the board.
+  const [found, setFound] = useState<{ q: string; tasks: Card[] } | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 3) return setFound(null);
+    let live = true;
+    const t = setTimeout(() => {
+      api.search(q).then((r) => live && setFound({ q, tasks: r.tasks }), () => live && setFound({ q, tasks: [] }));
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [query]);
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const el = e.target as HTMLElement;
@@ -759,6 +775,26 @@ export function App() {
             </div>
           </section>
         )}
+        {query.trim().length >= 3 && (() => {
+          const onBoard = new Set([...BUCKETS.flatMap((b) => items[b]), ...board.snoozed, ...board.recurring, ...(showDone ? board.done : [])].map((c) => c.id));
+          const rest = (found?.tasks ?? []).filter((c) => !onBoard.has(c.id));
+          const searching = found?.q !== query.trim();
+          return (
+            <section className="column column-done">
+              <header className="col-head">
+                <h2>Everywhere</h2>
+                {!searching && <span className="count">{rest.length}</span>}
+                <span className="hint">All tasks, closed too</span>
+              </header>
+              <div className="col-body">
+                {rest.map((c) => (
+                  <CardView key={c.id} card={c} assignees={board.assignees} closed={c.status === "done" || c.status === "cancelled"} onOpen={openCard} />
+                ))}
+                {!rest.length && <p className="empty">{searching ? "Searching…" : "Nothing else matches."}</p>}
+              </div>
+            </section>
+          );
+        })()}
       </main>
       </>}
 
