@@ -153,6 +153,38 @@ export function createApp(opts: AppOptions): Server {
   const mine = (issues: Issue[], ctx: { me: string; assignees: Assignee[] }) =>
     issues.filter((i) => (i.assigneeAgentId ? ctx.assignees.some((a) => a.key === i.assigneeAgentId) : i.assigneeUserId === ctx.me));
 
+  /**
+   * Search every task, open or closed. Paperclip matches one phrase, so it's asked for the longest word
+   * and the rest are checked here, against title, identifier and description (a description the list cut
+   * short is given the benefit of the doubt). An agent's part comes back as the task it belongs to.
+   */
+  async function searchTasks(query: string) {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
+    const longest = [...words].sort((a, b) => b.length - a.length)[0];
+    if (!longest || longest.length < 2) return [];
+    const [ctx, found] = await Promise.all([context(), pc.search(longest, 100)]);
+    const hits = found.filter((i) => {
+      const hay = `${i.title} ${i.identifier} ${i.description ?? ""}`.toLowerCase();
+      return Boolean(i.descriptionTruncated) || words.every((w) => hay.includes(w));
+    });
+    const parentIds = [...new Set(hits.filter((i) => i.parentId && i.assigneeAgentId).map((i) => i.parentId!))];
+    const parents = new Map<string, Issue>();
+    for (let n = 0; n < parentIds.length; n += 6) {
+      await Promise.all(parentIds.slice(n, n + 6).map(async (id) => {
+        const p = await pc.issueSummary(id).catch(() => undefined);
+        if (p) parents.set(id, p);
+      }));
+    }
+    const tasks = new Map<string, Issue>();
+    for (const i of hits) {
+      const task = (i.parentId && i.assigneeAgentId && parents.get(i.parentId)) || i;
+      if (!tasks.has(task.id)) tasks.set(task.id, task);
+    }
+    const shown = mine([...tasks.values()], ctx).filter((i) => i.originKind !== "routine_execution");
+    shown.sort((a, b) => (b.lastActivityAt ?? b.updatedAt).localeCompare(a.lastActivityAt ?? a.updatedAt));
+    return shown.slice(0, 50).map((i) => toCard(i, ctx.assignees, "9999"));
+  }
+
   /** A task the board may change: assigned to the user, the Assistant or an Engineer. */
   const callers = new WeakMap<IncomingMessage, Caller>();
   /** Who sent the request (D-91). A bearer token must be a CLI token; a cookie must be a paired device's. */
@@ -1071,6 +1103,12 @@ export function createApp(opts: AppOptions): Server {
     },
     { method: "GET", path: /^\/api\/issues\/([^/]+)$/, handle: async (m) => issueView(decodeURIComponent(m[1]!)) },
     { method: "GET", path: /^\/api\/agents$/, handle: async () => activity(await context(), true) },
+    {
+      // Every task, closed ones too, not only what the board has loaded (closed tasks leave it after 48 hours).
+      method: "GET",
+      path: /^\/api\/search$/,
+      handle: async (_m, _body, url) => ({ tasks: await searchTasks(url.searchParams.get("q") ?? "") }),
+    },
     {
       method: "PATCH",
       path: /^\/api\/issues\/([^/]+)$/,

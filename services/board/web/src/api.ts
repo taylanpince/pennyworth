@@ -1,4 +1,4 @@
-import type { Agents, Board, Bucket, Cadence, IssueView, Models, RecurringView, TelegramStep, Update, Engine, Executor } from "./types";
+import type { Agents, Board, Bucket, Cadence, Card, IssueView, Models, RecurringView, TelegramStep, Update, Engine, Executor } from "./types";
 import type { Automation, AutomationView, Connections, SignInSession } from "./types";
 import type { Episode, Memory, MemoryKind, MemoryList, MemoryPatch, Sparklines, Stats, StatsRange } from "./types";
 
@@ -66,6 +66,7 @@ export const api = {
   board: () => call<Board>("GET", "/api/board"),
   agents: () => call<Agents>("GET", "/api/agents"),
   issue: (ref: string) => call<IssueView>("GET", `/api/issues/${encodeURIComponent(ref)}`),
+  search: (q: string) => call<{ tasks: Card[] }>("GET", `/api/search?q=${encodeURIComponent(q)}`),
   update: (ref: string, u: Update) => call<IssueView>("PATCH", `/api/issues/${encodeURIComponent(ref)}`, u),
   comment: (ref: string, body: string) => call<IssueView>("POST", `/api/issues/${encodeURIComponent(ref)}/comments`, { body }),
   attach: async (ref: string, file: File) =>
