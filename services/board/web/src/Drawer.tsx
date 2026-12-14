@@ -16,7 +16,7 @@ interface Props {
   onClose: () => void;
   onChanged: () => void;
   onMove: (id: string, bucket: Bucket) => Promise<void>;
-  /** Into Backlog now, back on top of Today on the date. */
+  /** Out of the columns until the date, then back on top of In Progress. */
   onSnooze: (id: string, date: string) => Promise<void>;
   toast: (text: string, action?: { label: string; run: () => void }) => void;
 }
@@ -174,19 +174,16 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
           <SnoozeMenu
             timezone={board.timezone}
             label="Snooze"
-            onPick={(date) => {
-              setBucket("backlog");
-              void onSnooze(issue.id, date).then(reload);
-            }}
+            onPick={(date) => void onSnooze(issue.id, date).then(reload)}
           />
         )}
         {editable && !closed && !issue.recurring && !issue.parent && (
           <MoveMenu
-            current={bucket ?? undefined}
-            label={bucket ? BUCKET_NAMES[bucket] : "Move to"}
+            current={issue.scheduled ? undefined : (bucket ?? undefined)}
+            label={issue.scheduled ? "Snoozed" : bucket ? BUCKET_NAMES[bucket] : "Move to"}
             onPick={(b) => {
               setBucket(b);
-              void onMove(issue.id, b);
+              void onMove(issue.id, b).then(reload);
             }}
           />
         )}
@@ -253,7 +250,7 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
           )}
           {issue.scheduled && (
             <button className="chip" onClick={() => setDetails(true)}>
-              ↑ {BUCKET_NAMES[issue.scheduled.bucket]} {longDate(issue.scheduled.date)}
+              Snoozed until {longDate(issue.scheduled.date)}
             </button>
           )}
           {issue.recurring && (
@@ -340,8 +337,8 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
               <Labels all={board.labels} selected={issue.labelIds} disabled={!editable || busy} save={(labelIds) => update({ labelIds })} />
             </DetailSection>
             {editable && !closed && !issue.recurring && !issue.parent && (
-              <DetailSection title="Bring back" hint="Moves it to the top of a column on a date.">
-                <BringBack issue={issue} board={board} done={() => (void reload(), onChanged())} toast={toast} />
+              <DetailSection title="Snooze" hint="Puts it away until a date, then on top of a column.">
+                <SnoozeUntil issue={issue} board={board} done={() => (void reload(), onChanged())} toast={toast} />
               </DetailSection>
             )}
             {editable && !closed && mine && !issue.recurring && (subtask || !issue.subtasks.length) && (
@@ -367,7 +364,7 @@ function IssueBody({ issue, focus, board, busy, update, setStatus, onClose, onMo
               </DetailSection>
             )}
             {editable && !closed && (issue.recurring || (mine && !subtask)) && (
-              <DetailSection title="Repeats" hint={issue.recurring ? undefined : "Runs its description on a schedule; each run lands on top of Today."}>
+              <DetailSection title="Repeats" hint={issue.recurring ? undefined : "Runs its description on a schedule; each run lands on top of In Progress."}>
                 <Repeats issue={issue} board={board} done={() => (void reload(), onChanged())} toast={toast} />
               </DetailSection>
             )}
@@ -1287,7 +1284,7 @@ function Composer({ issue, reload, toast, to, crew = [], moved }: { issue: Issue
 
 export { Avatar };
 
-// ---------------------------------------------------------------- scheduled moves and recurring tasks (D-25)
+// ---------------------------------------------------------------- snoozes and recurring tasks (D-25, D-98)
 
 const longDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1);
@@ -1299,21 +1296,21 @@ interface AutoProps {
   toast: Props["toast"];
 }
 
-/** Move the task to a column on a date (default: the top of Today). */
-function BringBack({ issue, board, done, toast }: AutoProps) {
+/** Snooze until a date, then to the top of a column (default: In Progress). */
+function SnoozeUntil({ issue, board, done, toast }: AutoProps) {
   const [date, setDate] = useState("");
-  const [bucket, setBucket] = useState<Bucket>("today");
+  const [bucket, setBucket] = useState<Bucket>("active");
   const [busy, setBusy] = useState(false);
   const today = todayIn(board.timezone);
   async function save(body: { date: string; bucket: Bucket } | { clear: true }) {
     setBusy(true);
     try {
       const r = await api.schedule(issue.id, body);
-      toast(r.movedNow ? `Moved to ${BUCKET_NAMES[bucket]}` : r.scheduled ? `Back on top of ${BUCKET_NAMES[r.scheduled.bucket]} on ${longDate(r.scheduled.date)}` : "No longer scheduled");
+      toast(r.movedNow ? `Moved to ${BUCKET_NAMES[bucket]}` : r.scheduled ? `Snoozed: back on top of ${BUCKET_NAMES[r.scheduled.bucket]} on ${longDate(r.scheduled.date)}` : "No longer snoozed");
       setDate("");
       done();
     } catch (e) {
-      toast(`Couldn't schedule: ${(e as Error).message}`);
+      toast(`Couldn't snooze: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -1322,10 +1319,10 @@ function BringBack({ issue, board, done, toast }: AutoProps) {
     return (
       <div className="detail-state">
         <span>
-          Top of {BUCKET_NAMES[issue.scheduled.bucket]} on <b>{longDate(issue.scheduled.date)}</b>
+          Back on top of {BUCKET_NAMES[issue.scheduled.bucket]} on <b>{longDate(issue.scheduled.date)}</b>
         </span>
-        <button className="btn" disabled={busy} onClick={() => void save({ clear: true })}>
-          Clear
+        <button className="btn" disabled={busy} title="Back where it was, now" onClick={() => void save({ clear: true })}>
+          Unsnooze
         </button>
       </div>
     );
@@ -1341,7 +1338,7 @@ function BringBack({ issue, board, done, toast }: AutoProps) {
           ))}
         </select>
         <button className="btn" disabled={busy || !date} onClick={() => void save({ date, bucket })}>
-          Schedule
+          Snooze
         </button>
       </div>
     </div>
@@ -1356,7 +1353,7 @@ const NTH: [number | "last", string][] = [
   ["last", "last"],
 ];
 
-/** Run the task's instructions on a schedule; each run lands on top of Today as its own task. */
+/** Run the task's instructions on a schedule; each run lands on top of In Progress as its own task. */
 function Repeats({ issue, board, done, toast }: AutoProps) {
   const r = issue.recurring;
   const [editing, setEditing] = useState(false);
@@ -1410,7 +1407,7 @@ function Repeats({ issue, board, done, toast }: AutoProps) {
           <button className="btn" disabled={busy} onClick={() => setEditing(true)}>
             Edit
           </button>
-          <button className="btn" disabled={busy || r.paused || r.runNowPending} onClick={() => void act({ action: "run_now" }, () => "Running now: the result lands on top of Today")}>
+          <button className="btn" disabled={busy || r.paused || r.runNowPending} onClick={() => void act({ action: "run_now" }, () => "Running now: the result lands on top of In Progress")}>
             Run now
           </button>
           <button className="btn" disabled={busy} onClick={() => void act({ action: r.paused ? "resume" : "pause" }, () => (r.paused ? "Resumed" : "Paused"))}>

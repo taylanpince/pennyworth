@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { checkRequest } from "../src/app.js";
 import { BadRequest, UpdateSchema, assignees, personaOf, buildBoard, commentView, executorOf, keepMarkers, paperclipUpdate, replyTarget } from "../src/board.js";
 import type { Agent, Issue, Label } from "../src/paperclip.js";
-import { nextWorkday } from "../src/recurrence.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Store, localDate } from "../src/store.js";
 
 const agents: Agent[] = [
@@ -119,75 +122,59 @@ describe("store", () => {
 
   it("moves to the top or bottom of a bucket and stores a dragged order", () => {
     const s = new Store(":memory:");
-    s.setOrder("today", ["x", "y"]);
-    s.move("z", "today", "top");
-    s.move("w", "today", "bottom");
-    const order = () => [...s.placements()].filter(([, v]) => v.bucket === "today").sort((a, b) => a[1].rank - b[1].rank).map(([k]) => k);
+    s.setOrder("active", ["x", "y"]);
+    s.move("z", "active", "top");
+    s.move("w", "active", "bottom");
+    const order = () => [...s.placements()].filter(([, v]) => v.bucket === "active").sort((a, b) => a[1].rank - b[1].rank).map(([k]) => k);
     expect(order()).toEqual(["z", "x", "y", "w"]);
-    s.setOrder("today", ["y", "z", "x", "w"]);
+    s.setOrder("active", ["y", "z", "x", "w"]);
     expect(order()).toEqual(["y", "z", "x", "w"]);
   });
 
-  it("rolls Tomorrow into Today once per new day, below what's already in Today", () => {
-    const s = new Store(":memory:");
-    expect(s.rollover("2026-10-07")).toBe(0); // first run only records the date
-    s.setOrder("today", ["t1", "t2"]);
-    s.setOrder("tomorrow", ["m1", "m2"]);
-    s.setOrder("later", ["l1"]);
-    expect(s.rollover("2026-10-07")).toBe(0);
-    expect(s.rollover("2026-10-08")).toBe(2);
-    expect(s.rollover("2026-10-08")).toBe(0);
-    const p = s.placements();
-    const today = [...p].filter(([, v]) => v.bucket === "today").sort((a, b) => a[1].rank - b[1].rank).map(([k]) => k);
-    expect(today).toEqual(["t1", "t2", "m1", "m2"]);
-    expect(p.get("l1")?.bucket).toBe("later");
-  });
-
-  it("rolls over on workdays only: Friday's Tomorrow lands on Monday", () => {
-    const s = new Store(":memory:");
-    s.rollover("2026-10-09"); // Friday
-    s.setOrder("tomorrow", ["m1"]);
-    expect(s.rollover("2026-10-10", false)).toBe(0); // Saturday
-    expect(s.rollover("2026-10-11", false)).toBe(0); // Sunday
-    expect(s.placements().get("m1")?.bucket).toBe("tomorrow");
-    expect(s.rollover("2026-10-12")).toBe(1); // Monday
-    expect(s.placements().get("m1")?.bucket).toBe("today");
-    expect(nextWorkday("2026-10-09", ["monday", "tuesday", "wednesday", "thursday", "friday"])).toBe("2026-10-12");
-    expect(nextWorkday("2026-10-08", ["monday", "tuesday", "wednesday", "thursday", "friday"])).toBe("2026-10-09");
-    expect(nextWorkday("2026-10-10", ["monday", "tuesday", "wednesday", "thursday", "friday"])).toBe("2026-10-12");
-  });
-
-  it("counts the days a task is carried over in Today, until it's moved or kept", () => {
-    const s = new Store(":memory:");
-    s.rollover("2026-10-07");
-    s.setOrder("today", ["t1", "t2"]);
-    s.setOrder("tomorrow", ["m1"]);
-    s.rollover("2026-10-08");
-    const carried = () => Object.fromEntries([...s.placements()].map(([k, v]) => [k, v.carried]));
-    expect(carried()).toEqual({ t1: 1, t2: 1, m1: 0 });
-    s.setOrder("today", ["m1", "t2", "t1"]); // reordering keeps the count
-    s.rollover("2026-10-09");
-    expect(carried()).toEqual({ t1: 2, t2: 2, m1: 1 });
-    expect(s.carried()).toEqual(["m1", "t2", "t1"]);
-    s.move("t1", "later"); // a move by hand resets it
-    s.setOrder("today", ["t1", "m1", "t2"]); // and so does coming back from another column
-    expect(carried()).toMatchObject({ t1: 0, t2: 2 });
-    expect(s.keepCarried()).toBe(2);
-    expect(s.carried()).toEqual([]);
-  });
-
-  it("moves the carried-over tasks on together, in order, to the top of a column", () => {
-    const s = new Store(":memory:");
-    s.rollover("2026-10-07");
-    s.setOrder("today", ["t1", "t2"]);
-    s.setOrder("tomorrow", ["m1", "x"]);
-    s.rollover("2026-10-08");
-    s.schedule("t2", "2026-10-20", "today");
-    s.moveAll(s.carried(), "tomorrow");
+  it("turns Today and Tomorrow into In Progress once (D-98): Today's order, then Tomorrow's", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "board-")), "board.sqlite");
+    const old = new DatabaseSync(path);
+    old.exec(`
+      CREATE TABLE placements (issue_id TEXT PRIMARY KEY, bucket TEXT NOT NULL, rank REAL NOT NULL, updated_at TEXT NOT NULL, carried INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE scheduled_moves (issue_id TEXT PRIMARY KEY, date TEXT NOT NULL, bucket TEXT NOT NULL, position TEXT NOT NULL, created_at TEXT NOT NULL);
+      INSERT INTO placements VALUES ('t1', 'today', -3, 'x', 2), ('t2', 'today', 5, 'x', 0), ('m1', 'tomorrow', -1, 'x', 0), ('m2', 'tomorrow', 0, 'x', 0), ('l1', 'later', 0, 'x', 0);
+      INSERT INTO scheduled_moves VALUES ('l1', '2026-12-20', 'tomorrow', 'top', 'x');
+      INSERT INTO meta VALUES ('rollover_date', '2026-12-14');
+    `);
+    old.close();
+    const s = new Store(path);
     const order = (b: string) => [...s.placements()].filter(([, v]) => v.bucket === b).sort((a, c) => a[1].rank - c[1].rank).map(([k]) => k);
-    expect(order("tomorrow")).toEqual(["t1", "t2"]);
-    expect(order("today")).toEqual(["m1", "x"]);
-    expect(s.schedules().has("t2")).toBe(false);
+    expect(order("active")).toEqual(["t1", "t2", "m1", "m2"]);
+    expect(order("later")).toEqual(["l1"]);
+    expect(s.schedules().get("l1")?.bucket).toBe("active");
+    expect(s.meta("rollover_date")).toBeUndefined();
+    s.move("t1", "later");
+    s.close();
+    // Only once: a later start leaves the columns as they are.
+    const again = new Store(path);
+    expect(again.placements().get("t1")?.bucket).toBe("later");
+    again.close();
+  });
+
+  it("wakes a snooze on its date, on top, marked as back until it's moved to another column", () => {
+    const s = new Store(":memory:");
+    s.setOrder("active", ["a", "b"]);
+    s.setOrder("later", ["c"]);
+    s.schedule("c", "2026-12-16", "active");
+    expect(s.applySchedules("2026-12-15")).toEqual([]);
+    expect(s.applySchedules("2026-12-17")).toEqual(["c"]); // catches up after downtime
+    const order = () => [...s.placements()].filter(([, v]) => v.bucket === "active").sort((a, b) => a[1].rank - b[1].rank).map(([k]) => k);
+    expect(order()).toEqual(["c", "a", "b"]);
+    expect(s.schedules().has("c")).toBe(false);
+    expect(s.placements().get("c")?.wokeAt).toBeTruthy();
+    s.setOrder("active", ["a", "c", "b"]); // reordering keeps the mark
+    expect(s.placements().get("c")?.wokeAt).toBeTruthy();
+    s.move("c", "later"); // a move by hand drops it
+    expect(s.placements().get("c")?.wokeAt).toBeNull();
+    s.schedule("a", "2026-12-20", "active");
+    s.move("a", "active"); // and drops the snooze
+    expect(s.schedules().has("a")).toBe(false);
   });
 
   it("knows the local date in the user's timezone", () => {
@@ -213,18 +200,48 @@ describe("board", () => {
     const board = buildBoard({
       open: [brief, a, c, a],
       closed: [done],
-      placements: new Map([["c", { bucket: "today", rank: 0, carried: 2 }]]),
+      placements: new Map([["c", { bucket: "active", rank: 0, wokeAt: "2026-10-07T12:00:00.000Z" }]]),
       seen: new Map([["a", "2026-10-07T11:00:00.000Z"]]),
       installedAt: "2026-10-07T09:00:00.000Z",
       assignees: list,
     });
-    expect(board.buckets.today.map((x) => x.identifier)).toEqual(["PEN-3"]);
+    expect(board.buckets.active.map((x) => x.identifier)).toEqual(["PEN-3"]);
     expect(board.buckets.triage.map((x) => x.identifier)).toEqual(["PEN-2"]);
     expect(board.buckets.triage[0]!.unread).toBe(true);
-    expect(board.buckets.today[0]).toMatchObject({ assignee: CLAUDE, executor: { effort: "high" }, unread: false, carried: 2 });
-    expect(board.buckets.triage[0]!.carried).toBeUndefined();
+    expect(board.buckets.active[0]).toMatchObject({ assignee: CLAUDE, executor: { effort: "high" }, unread: false, back: true });
+    expect(board.buckets.triage[0]!.back).toBeUndefined();
     expect(board.brief).toEqual({ id: "b", identifier: "PEN-9", title: "Daily Brief", description: "# Brief" });
     expect(board.done.map((x) => x.identifier)).toEqual(["PEN-4"]);
+    expect(board.snoozed).toEqual([]);
+  });
+
+  it("keeps snoozed tasks out of the columns, soonest back first, and drops the back mark once opened", () => {
+    const a = issue({ id: "a", identifier: "PEN-2" });
+    const b = issue({ id: "b", identifier: "PEN-3" });
+    const c = issue({ id: "c", identifier: "PEN-5" });
+    const board = buildBoard({
+      open: [a, b, c],
+      closed: [],
+      placements: new Map([
+        ["a", { bucket: "backlog", rank: 0, wokeAt: null }],
+        ["b", { bucket: "active", rank: 0, wokeAt: null }],
+        ["c", { bucket: "active", rank: 1, wokeAt: "2026-10-07T10:00:00.000Z" }],
+      ]),
+      schedules: new Map([
+        ["a", { date: "2026-12-20", bucket: "active" }],
+        ["b", { date: "2026-12-18", bucket: "later" }],
+      ]),
+      seen: new Map([["c", "2026-10-07T11:00:00.000Z"]]),
+      installedAt: "2026-10-07T09:00:00.000Z",
+      assignees: list,
+    });
+    expect(board.snoozed.map((x) => [x.identifier, x.scheduled])).toEqual([
+      ["PEN-3", { date: "2026-12-18", bucket: "later" }],
+      ["PEN-2", { date: "2026-12-20", bucket: "active" }],
+    ]);
+    expect(board.buckets.backlog).toEqual([]);
+    expect(board.buckets.active.map((x) => x.identifier)).toEqual(["PEN-5"]);
+    expect(board.buckets.active[0]!.back).toBeUndefined(); // seen after it came back
   });
 });
 

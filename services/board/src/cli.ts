@@ -10,7 +10,6 @@ export const CLI_WRITES: [string, RegExp][] = [
   // Not merge: it rewrites the target's description from two tasks' texts (D-56), which is the user's call.
   ["POST", /^\/api\/issues\/[^/]+\/(?:comments|subtasks|parent|files|move|schedule)$/],
   ["PUT", /^\/api\/buckets\/[a-z]+$/],
-  ["POST", /^\/api\/buckets\/today\/carried$/],
 ];
 /** Fields of a task only the user changes on the board: who works on it, and on what engine. */
 /** Labels too: `hands-off`, `needs-review`, `recurring` and the runner's label steer what runs on their own. */

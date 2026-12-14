@@ -189,8 +189,8 @@ kbd {
 .col-head h2 { margin: 0; font-size: 13px; font-weight: 650; letter-spacing: 0.01em; display: flex; align-items: center; gap: 7px; }
 .col-head h2::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--later)); }
 .column-triage { --c: var(--triage); }
-.column-today { --c: var(--today); }
-.column-tomorrow { --c: var(--tomorrow); }
+.column-active { --c: var(--today); }
+.column-snoozed { --c: var(--tomorrow); }
 .column-later { --c: var(--later); }
 .column-backlog { --c: var(--backlog); }
 .column-done { --c: var(--working); }
@@ -491,13 +491,9 @@ kbd {
 .tag.when { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
 
 /* Carried over in Today (D-28) */
-.tag.carried { color: var(--muted); border-style: dashed; }
+.tag.idle { color: var(--muted); border-style: dashed; }
+.tag.back { color: var(--tomorrow); border-color: color-mix(in srgb, var(--tomorrow) 35%, var(--border)); }
 /* Wraps onto two lines in a narrow column rather than pushing past it. */
-.carried-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 7px 8px 7px 10px; border: 1px dashed var(--border-strong); border-radius: var(--radius); font-size: 12px; color: var(--muted); }
-.carried-bar b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.carried-text { white-space: nowrap; }
-.carried-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
-.carried-bar .btn { padding: 2px 8px; font-size: 12px; box-shadow: none; }
 .auto-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .auto-block { display: grid; gap: 6px; }
 .prop-value input.narrow, .task-details input.narrow { width: 52px; }

@@ -3,7 +3,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api";
-import { BUCKETS, BUCKET_NAMES, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type Engine, type Executor, type Models, type PlanItem, type Working } from "./types";
+import { BUCKETS, BUCKET_NAMES, IDLE_DAYS, type Assignee, type Board, type Bucket, type Card, type CrewMember, type CrewState, type Engine, type Executor, type Models, type PlanItem, type Working } from "./types";
 import { ENGINE_NAMES, SOURCE_NAMES, STATUS_BADGE, addDays, agentShort, ago, elapsed, matches, shortDate, shortName, snoozeOptions, todayIn } from "./util";
 
 /** A crew member's portrait (D-45), or a coloured letter for you and agents without one. */
@@ -125,7 +125,7 @@ interface CardProps {
   onOpen: (card: Card) => void;
   onDone?: (card: Card) => void;
   onMove?: (card: Card, bucket: Bucket) => void;
-  /** Snooze into Backlog until a date; needs the board's timezone for the presets. */
+  /** Snooze until a date (out of the columns, then on top of In Progress); needs the board's timezone for the presets. */
   onSnooze?: (card: Card, date: string) => void;
   /** Merge into another of your tasks, picked from `targets`. */
   onMerge?: (card: Card, into: Card) => void;
@@ -137,6 +137,8 @@ interface CardProps {
 export function CardView({ card, assignees, selected, overlay, closed, onOpen, onDone, onMove, onSnooze, onMerge, targets, timezone, current }: CardProps) {
   const assignee = assignees.find((a) => a.key === card.assignee);
   const executor = card.executor && [card.executor.model, card.executor.effort].filter(Boolean).join(" · ");
+  // In Progress has no dates: a card nothing has happened on for a week says so (D-98).
+  const idle = current === "active" && !closed ? Math.floor((Date.now() - Date.parse(card.activityAt)) / 86_400_000) : 0;
   return (
     <div
       className={`card prio-${card.priority}${selected ? " selected" : ""}${overlay ? " overlay" : ""}${card.unread ? " unread" : ""}${closed ? ` closed closed-${card.status}` : ""}`}
@@ -150,15 +152,21 @@ export function CardView({ card, assignees, selected, overlay, closed, onOpen, o
           <span className="ident">{card.identifier}</span>
           <Chips card={card.crew ? { ...card, working: undefined } : card} />
           {card.scheduled && (
-            <span className="tag when" title={`Moves to the top of ${BUCKET_NAMES[card.scheduled.bucket]} on ${card.scheduled.date}`}>
-              ↑ {BUCKET_NAMES[card.scheduled.bucket]} {shortDate(card.scheduled.date)}
+            <span className="tag when" title={`Snoozed: back on top of ${BUCKET_NAMES[card.scheduled.bucket]} on ${card.scheduled.date}`}>
+              Back {shortDate(card.scheduled.date)}
+              {card.scheduled.bucket !== "active" && ` → ${BUCKET_NAMES[card.scheduled.bucket]}`}
             </span>
           )}
-          {card.carried ? (
-            <span className="tag carried" title={`Left unfinished in Today for ${card.carried} workday${card.carried === 1 ? "" : "s"}`}>
-              Carried {card.carried}d
+          {card.back && (
+            <span className="tag back" title="Back from snooze">
+              Back from snooze
             </span>
-          ) : null}
+          )}
+          {idle >= IDLE_DAYS && (
+            <span className="tag idle" title={`Nothing has happened on it for ${idle} days`}>
+              Idle {idle}d
+            </span>
+          )}
           {card.subtasks && (
             <span className="tag subtasks" title={`${card.subtasks.total - card.subtasks.open} of ${card.subtasks.total} subtasks finished`}>
               ☰ {card.subtasks.total - card.subtasks.open}/{card.subtasks.total}
@@ -296,7 +304,7 @@ export function MoveMenu({ current, onPick, label }: { current?: Bucket; onPick:
   );
 }
 
-/** Snooze: park the task in Backlog and bring it back on top of Today on a date (D-25). */
+/** Snooze: out of the columns until a date, then back on top of In Progress (D-25, D-98). */
 export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPick: (date: string) => void; label?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -312,7 +320,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
       <button
         ref={ref}
         className={label ? "btn" : "icon-btn"}
-        title="Snooze: back on top of Today on…"
+        title="Snooze: back on top of In Progress on…"
         aria-label="Snooze"
         onClick={() => (setOpen(!open), setPicking(false), setDate(""))}
       >
@@ -320,7 +328,7 @@ export function SnoozeMenu({ timezone, onPick, label }: { timezone: string; onPi
       </button>
       {open && (
         <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <div className="menu-head">Back on top of Today</div>
+          <div className="menu-head">Back on top of In Progress</div>
           {snoozeOptions(today).map((o) => (
             <button key={o.label} role="menuitem" onClick={() => pick(o.date)}>
               <span>{o.label}</span>
