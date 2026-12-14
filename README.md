@@ -67,7 +67,9 @@ This is the recommended setup: Pennyworth on a server of your own, running aroun
    - about 500 GB of disk, mirrored across two disks if it's a dedicated server
    - `/home` on a partition of its own, so it can be encrypted
 
-   It was built on a Hetzner AX41: 6 cores, 64 GB and 2 × 512 GB NVMe, for about €70 a month. On Hetzner, boot the rescue system and install with `installimage`:
+   A PC at home works too: Pennyworth now runs on one, with a single disk and `/home` left unencrypted (D-97); skip the `home` step below, and set `PENNYWORTH_SSH_FROM` to your LAN if you want SSH from it.
+
+   It was first built on a Hetzner AX41: 6 cores, 64 GB and 2 × 512 GB NVMe, for about €70 a month. On Hetzner, boot the rescue system and install with `installimage`:
 
    ```text
    SWRAID 1
