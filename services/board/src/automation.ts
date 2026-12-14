@@ -21,16 +21,17 @@ export interface Ctx {
   labels: Label[];
 }
 
-// ------------------------------------------------------------------ scheduled moves
+// ------------------------------------------------------------------ snoozes (scheduled moves)
 
 export const ScheduleSchema = z.union([
   z
     .object({
       date: z.string().regex(DATE, "date must be YYYY-MM-DD"),
-      bucket: z.enum(BUCKETS).default("today"),
+      bucket: z.enum(BUCKETS).default("active"),
       position: z.enum(["top", "bottom"]).default("top"),
-      // Where the task waits until then (Snooze parks it in Backlog); left where it is when absent.
-      park: z.enum(BUCKETS).optional(),
+      // Before D-98 Snooze parked the task in a column until the date. A snoozed task now waits in the
+      // Snoozed panel, out of every column; `park` is still accepted from a page loaded before, and ignored.
+      park: z.string().max(20).optional(),
     })
     .strict(),
   z.object({ clear: z.literal(true) }).strict(),
@@ -42,14 +43,14 @@ export interface ScheduleView {
   position: "top" | "bottom";
 }
 
-/** Schedule (or clear) a move, parking the task in a column until then if asked. A date of today moves the task right away. */
+/** Snooze a task until a date, then to the top of a column (clear cancels it: back where it was). A date of today moves it right away. */
 export function scheduleMove(store: Store, issue: Issue, input: z.infer<typeof ScheduleSchema>, tz: string): { scheduled: ScheduleView | null; movedNow: boolean } {
   if ("clear" in input) {
     store.unschedule(issue.id);
     return { scheduled: null, movedNow: false };
   }
   if (CLOSED.has(issue.status)) throw new BadRequest("this task is closed");
-  if (store.recurring(issue.id)) throw new BadRequest("this is a recurring task; its runs land in Today by themselves");
+  if (store.recurring(issue.id)) throw new BadRequest("this is a recurring task; its runs land in In Progress by themselves");
   const today = localDate(tz);
   if (input.date < today) throw new BadRequest(`${input.date} is in the past (today is ${today})`);
   if (input.date > addDays(today, MAX_AHEAD_DAYS)) throw new BadRequest("at most a year ahead");
@@ -57,8 +58,6 @@ export function scheduleMove(store: Store, issue: Issue, input: z.infer<typeof S
     store.move(issue.id, input.bucket, input.position);
     return { scheduled: null, movedNow: true };
   }
-  // Parking is a move by hand, which drops any earlier schedule, so it goes first.
-  if (input.park) store.move(issue.id, input.park);
   store.schedule(issue.id, input.date, input.bucket, input.position);
   return { scheduled: { date: input.date, bucket: input.bucket, position: input.position }, movedNow: false };
 }
@@ -185,7 +184,7 @@ const idempotencyKey = (m: string) => `pw-${createHash("sha256").update(m).diges
 
 /**
  * Hand the runner every run that is due: for each, the user's task for this period is created now
- * (top of Today, so a failed run still shows up) and the rule moves on. Runs claimed earlier but never
+ * (top of In Progress, so a failed run still shows up) and the rule moves on. Runs claimed earlier but never
  * started are handed out again; after a few attempts their task says so.
  */
 export async function claimDue(pc: Paperclip, store: Store, ctx: Ctx, tz: string, log: Logger): Promise<ClaimedRun[]> {
@@ -233,7 +232,7 @@ export async function claimDue(pc: Paperclip, store: Store, ctx: Ctx, tz: string
       idempotencyKey: idempotencyKey(m),
       allowDuplicate: true,
     });
-    store.move(output.id, "today", "top");
+    store.move(output.id, "active", "top");
     const run = {
       issueId: r.issueId,
       occurrence,

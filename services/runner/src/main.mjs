@@ -298,7 +298,7 @@ function reportProgress() {
 }
 
 /**
- * The board creates the user's task for each due run (top of Today) and hands it here: add the
+ * The board creates the user's task for each due run (top of In Progress) and hands it here: add the
  * period's GitHub activity for the definition's repositories, then start the Assistant on it.
  */
 async function startRecurringRuns() {

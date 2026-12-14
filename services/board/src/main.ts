@@ -8,7 +8,6 @@ import { GoogleAuth } from "./google.js";
 import { Paperclip } from "./paperclip.js";
 import { startStatsSync } from "./statssync.js";
 import { TelegramAuth } from "./telegram.js";
-import { weekdayOf } from "./recurrence.js";
 import { Store, localDate } from "./store.js";
 
 const cfg = loadConfig();
@@ -16,20 +15,17 @@ const log = pino({ level: cfg.logLevel, redact: { paths: ["authorization", "*.au
 const store = new Store(cfg.dbPath);
 const paperclip = new Paperclip(cfg.paperclipUrl, cfg.companyId, cfg.boardKey);
 
-/** Every minute: Tomorrow → Today at the start of a workday (D-28), then any scheduled moves that are due (D-25), on top. */
-function rollover() {
+/** Every minute: wake the snoozes that are due (D-25, D-98). Nothing else moves on its own. */
+function wakeSnoozes() {
   try {
-    const today = localDate(cfg.timezone);
-    const moved = store.rollover(today, cfg.workdays.includes(weekdayOf(today)));
-    if (moved) log.info({ moved }, "rollover: Tomorrow → Today");
-    const scheduled = store.applySchedules(today);
-    if (scheduled.length) log.info({ moved: scheduled.length }, "scheduled moves applied");
+    const woken = store.applySchedules(localDate(cfg.timezone));
+    if (woken.length) log.info({ moved: woken.length }, "snoozes woken");
   } catch (err) {
-    log.error({ err: String(err) }, "rollover failed");
+    log.error({ err: String(err) }, "waking snoozes failed");
   }
 }
-rollover();
-setInterval(rollover, 60_000).unref();
+wakeSnoozes();
+setInterval(wakeSnoozes, 60_000).unref();
 
 // Stats (D-62): Paperclip's agent runs every 5 minutes and task facts hourly, into board.sqlite.
 const stopStats = process.env.BOARD_STATS_SYNC === "off" ? () => {} : startStatsSync({ pc: paperclip, stats: store.stats, log });
@@ -45,7 +41,7 @@ const cloudflare = cfg.cloudflare && new CloudflareAuth(cfg.cloudflare.url, cfg.
 const buildkite = cfg.buildkite && new BuildkiteAuth(cfg.buildkite.url, cfg.buildkite.token, log);
 const jira = cfg.jira && new JiraAuth(cfg.jira.url, cfg.jira.token, log);
 const primer = cfg.primer && new PrimerAuth(cfg.primer.url, cfg.primer.token, log);
-const common = { paperclip, store, log, staticDir: cfg.staticDir, timezone: cfg.timezone, workdays: cfg.workdays, slackTeams: cfg.slackTeams, lan: cfg.lan, activity: {}, google, slackAuth, whatsapp, telegram, glean, grafana, clickhouse, cloudflare, buildkite, jira, primer, calendar: cfg.calendar, backupStatus: cfg.backupStatus };
+const common = { paperclip, store, log, staticDir: cfg.staticDir, timezone: cfg.timezone, slackTeams: cfg.slackTeams, lan: cfg.lan, activity: {}, google, slackAuth, whatsapp, telegram, glean, grafana, clickhouse, cloudflare, buildkite, jira, primer, calendar: cfg.calendar, backupStatus: cfg.backupStatus };
 const server = createApp({ ...common, allowedHosts: cfg.allowedHosts, mode: "local" });
 server.listen(cfg.port, "0.0.0.0", () => log.info({ port: cfg.port, hosts: cfg.allowedHosts }, "board listening"));
 // Phones on the home network (D-23): a separate port, paired devices only.

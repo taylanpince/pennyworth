@@ -2,8 +2,6 @@
 # Paths are as seen inside the ops-mcp container.
 
 timezone: Europe/Madrid
-# The board rolls Tomorrow into Today only on these days (Friday's Tomorrow lands on Monday).
-workdays: [monday, tuesday, wednesday, thursday, friday]
 # The board opens Slack links in the Slack app (no browser tab). The ID per Slack host is the
 # team= in the app's own slack:// links: the organization's E… ID on Enterprise Grid, else T….
 slack:

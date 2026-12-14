@@ -295,6 +295,8 @@ Pennyworth reads work email, Slack, calendars and documents. The user cleared ru
 
 ## D-28: Tomorrow means the next workday, and leftovers are marked
 
+_Replaced by D-98: Today, Tomorrow and the rollover are gone._
+
 - **Problem:** the rollover appended Tomorrow below whatever was left in Today, so a day with leftovers became one big pile to sort through, with nothing telling the leftovers apart from the plan. It also ran every midnight: on a Friday, "Tomorrow" landed in Today on Saturday.
 - **Workdays:** the rollover only runs on `workdays` in `config/system.yaml` (Monday to Friday by default). A day off keeps the last rollover date, so the next workday rolls over once. The Tomorrow column says "Rolls into Today on Monday" when the next workday isn't the next day. Scheduled moves and recurring runs keep the exact dates they were given.
 - **Carried over:** each placement counts the rollovers it has stayed in Today through (`carried`). Reordering within Today keeps the count; any move to another column, a move by hand, a scheduled move or arriving from Tomorrow resets it. Cards show "Carried Nd", and a bar on top of Today handles all of them at once: **Keep** (they count as planned from now on), **→ Tomorrow** or **→ Later** (to the top, in order, cancelling their schedules).
@@ -1130,6 +1132,17 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
   - **Admin access as on Hetzner:** root by SSH key, taylan without sudo. `provision-ubuntu.sh` now takes taylan's sudo only once root can still log in by key (checked with `sshd -T`: Ubuntu's own `00-*.conf` with `PermitRootLogin no` beat ours and would have left only the console). It also moves an existing account to group `users` (PGID 100), since installers give the first account a group of its own, and `PENNYWORTH_SSH_FROM` lets a LAN reach SSH next to the tailnet.
 - **Trade-offs:** one disk, no mirror: the hourly off-site restic backup is the protection. 30 GB of RAM instead of 64 (the containers use about 4 GB). A home uplink, and a home power cut, take Pennyworth down until they're back.
 - **Rollback:** Hetzner is stopped, its units disabled, its disk kept for two weeks. Going back is the reverse rename and re-enabling its units after copying `data/`, `~/.config/pennyworth` and the runner's state back (`docs/deployment/server.md`). After that, its `/home` is wiped (`cryptsetup erase`) and the server cancelled.
+
+## D-98: In Progress replaces Today and Tomorrow, and Snooze is the only date
+
+- **Problem:** the user found the Today / Tomorrow split didn't work, and the flip into Today never did what they needed. The board on 2026-12-14 agreed: 20 open tasks in Today, 4 of them placed more than two weeks earlier, so Today meant "what I'm on", not "today"; Tomorrow held 2; and not one card in Today carried a "Carried" count, so the leftovers bar was a Keep pressed every morning. Snooze parked tasks in Backlog, mixing "not until a date" with "maybe someday".
+- **Decision (the user's, 2026-12-14):** four columns, **Triage**, **In Progress**, **Later** (will do, not now) and **Backlog** (maybe, someday), and **Snooze** for dates.
+  - **In Progress has no dates.** Nothing moves into or out of it by itself: the minute-by-minute rollover, the workday rule, the carried count and the Keep / → Tomorrow / → Later bar are gone, and so is `workdays` in `config/system.yaml`. Its key is `active`, so it is never confused with Paperclip's `in_progress` status, which the board shows on cards and the supervisor reads.
+  - **A card in In Progress that nothing has happened on for 7 days says "Idle Nd"** (from the task's last activity, in the web app). Nothing acts on it.
+  - **Snooze takes a task out of the columns** until its date: it is listed in a Snoozed panel (Show → Snoozed on the desktop, a tab on the phone, `penny board --bucket snoozed`), soonest first. On the date it comes back on top of In Progress (or the column the snooze names), marked "Back from snooze" until the user opens it (the board's read marker) or moves it to another column (`woke_at` on the placement). Moving a snoozed task wakes it; clearing the snooze (Unsnooze) puts it back where it was. Every scheduled move is a snooze now: D-25's Bring back, which left the task visible until its date, became the same thing, and the schedule's `park` is accepted from old pages and ignored.
+  - **Recurring runs land on top of In Progress.** Alfred's `task_schedule` takes `active`, `later`, `backlog` or `triage` (the old `today` and `tomorrow` mean `active`); `penny` takes `active` and its other names (`in-progress`, `now`, and the old `today`, `tomorrow`), and has `penny snooze`.
+  - **Margaret** sees In Progress, then Backlog and Later; a snoozed task is out of her view, and the board refuses to assign one.
+- **Migration:** on its first start the board moves Today's tasks and then Tomorrow's, in their order, into In Progress, points snoozes at either to In Progress and drops the rollover date (meta `columns`), once. Snoozes parked in Backlog before this show in the Snoozed panel and still wake on their dates. The `carried` column stays in the database, unread.
 
 ## D-99: CI checks the containers the way the deploy does, and only new failures roll back
 

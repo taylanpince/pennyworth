@@ -224,10 +224,10 @@ export interface Card {
   unread: boolean;
   createdAt: string;
   activityAt: string;
-  /** A move scheduled for a later date (D-25). */
+  /** Snoozed (D-25, D-98): out of the columns until the date, then on top of `bucket`. */
   scheduled?: { date: string; bucket: Bucket };
-  /** In Today: how many workdays it has been carried over unfinished (D-28). */
-  carried?: number;
+  /** A snooze brought it back, and the user hasn't opened or moved it since (D-98). */
+  back?: true;
   /** Set on recurring tasks (D-25): the rule in words and the next run. */
   recurring?: { summary: string; nextRun: string | null; paused: boolean };
   /** An agent is working on it now, or the runner has it queued. */
@@ -278,6 +278,8 @@ export interface Board {
   done: Card[];
   /** Recurring tasks: outside the columns, by next run. */
   recurring: Card[];
+  /** Snoozed tasks (D-98): outside the columns, soonest back first. */
+  snoozed: Card[];
 }
 
 /** Open tasks by bucket and rank, today's brief, recurring tasks, and recently closed tasks (newest first). */
@@ -288,6 +290,7 @@ export function buildBoard(input: BoardInput): Board {
   const unique = new Map(input.open.map((i) => [i.id, i]));
   const briefs = [...unique.values()].filter(isBrief).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const recurring: Card[] = [];
+  const snoozed: Card[] = [];
   // Agents' sub-tasks fold into the card they work on (D-45), and subtasks into their task (D-68).
   const all = [...new Map([...input.closed, ...input.open].map((i) => [i.id, i])).values()];
   const folded = foldedChildren(all, input.assignees);
@@ -310,13 +313,17 @@ export function buildBoard(input: BoardInput): Board {
       continue;
     }
     const scheduled = input.schedules?.get(issue.id);
-    if (scheduled) card.scheduled = { date: scheduled.date, bucket: scheduled.bucket };
-    const p = input.placements.get(issue.id) ?? { bucket: "triage" as Bucket, rank: -Infinity, carried: 0 };
-    if (p.bucket === "today" && p.carried > 0) card.carried = p.carried;
+    if (scheduled) {
+      snoozed.push({ ...card, scheduled: { date: scheduled.date, bucket: scheduled.bucket } });
+      continue;
+    }
+    const p = input.placements.get(issue.id) ?? { bucket: "triage" as Bucket, rank: -Infinity, wokeAt: null };
+    if (p.wokeAt && p.wokeAt > seen(issue.id)) card.back = true;
     buckets[p.bucket].push(card);
     ranked.set(issue.id, p.rank);
   }
   recurring.sort((a, b) => (a.recurring!.nextRun ?? "~").localeCompare(b.recurring!.nextRun ?? "~"));
+  snoozed.sort((a, b) => a.scheduled!.date.localeCompare(b.scheduled!.date) || a.identifier.localeCompare(b.identifier, undefined, { numeric: true }));
   for (const b of BUCKETS) buckets[b].sort((x, y) => ranked.get(x.id)! - ranked.get(y.id)! || y.createdAt.localeCompare(x.createdAt));
   const brief = briefs[0];
   const done = [...new Map(input.closed.filter((i) => !isBrief(i) && !folded.has(i.id) && !unique.has(i.id)).map((i) => [i.id, i])).values()]
@@ -327,6 +334,7 @@ export function buildBoard(input: BoardInput): Board {
     brief: brief ? { id: brief.id, identifier: brief.identifier, title: brief.title, description: displayText(brief.description) } : null,
     done,
     recurring,
+    snoozed,
   };
 }
 

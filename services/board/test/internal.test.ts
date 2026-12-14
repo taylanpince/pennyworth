@@ -62,7 +62,7 @@ describe("internal listener (D-25)", () => {
     const date = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
     const res = await post("/internal/issues/PEN-1/schedule", { date });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ identifier: "PEN-1", scheduled: { date, bucket: "today", position: "top" } });
+    expect(await res.json()).toMatchObject({ identifier: "PEN-1", scheduled: { date, bucket: "active", position: "top" } });
     expect(store.schedules().get(issue.id)?.date).toBe(date);
   });
 });
