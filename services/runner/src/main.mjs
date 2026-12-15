@@ -1469,6 +1469,7 @@ async function allowPr(ctx, rows) {
  * words allow it. The results also go on the task, so every GitHub write is on record there.
  */
 async function agentPublish(ctx, command, args) {
+  if (command === "pr" && (args.head || args.base)) return prBetween(ctx, args);
   const only = (Array.isArray(args.branches) ? args.branches : [])
     .map((b) => ({ repo: normalizeRepo(String(b?.repo ?? ""))?.slug ?? "", branch: String(b?.branch ?? "") }))
     .filter((b) => b.repo && b.branch);
@@ -1478,6 +1479,74 @@ async function agentPublish(ctx, command, args) {
     check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command, ordered.map((r) => `${r.repo} \`${r.branch}\`${r.prUrl ? ` (PR ${r.prUrl})` : ""}`))),
   });
   return stripHidden(text).trim();
+}
+
+/**
+ * `pennyworth pr <org/repo> --head <branch> --base <branch> --title <title>`: a draft PR between two
+ * branches already on GitHub, such as a release branch into the default one (D-101). Nothing is pushed
+ * and neither branch is the task's own work, so it always needs the user's words; the title and
+ * description are the agent's, with the same checks as for its own PRs. An open PR between the two
+ * gets the new title and description instead.
+ */
+async function prBetween(ctx, args) {
+  const usage = "usage: pennyworth pr <org/repo> --head <branch> --base <branch> --title <title> [--body-file <file>]";
+  const slug = normalizeRepo(String(args.repo ?? ""))?.slug;
+  const head = String(args.head ?? "").trim();
+  const base = String(args.base ?? "").trim();
+  const title = String(args.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const body = stripAttribution(args.body).slice(0, 60_000);
+  if (!slug || !head || !base || !title) throw new UserError(usage);
+  if (head === base) throw new UserError(`Not done: \`${head}\` can't be merged into itself.`);
+  const leak = leakIn(`${title}\n${body}`, { self: isMaintainerTask(ctx.issue.id) });
+  if (leak) throw new UserError(`Not done: the PR title or description mentions "${leak}". The repository's reviewers mustn't see internal names, tools, task numbers or local paths; reword it and run the command again.`);
+  const repo = (await workspaceRepos(ctx.workspace)).find((r) => r.slug.toLowerCase() === slug.toLowerCase());
+  if (!repo) throw new UserError(`Not done: ${slug} isn't in this task's workspace. Clone it first with \`pennyworth repo ${slug}\`.`);
+  if (!writable(repo.slug, ctx.issue.id)) throw new UserError(`Not done: \`${repo.slug}\` is outside your orgs (${cfg.allowed_orgs.join(", ")}), so it's read-only.`);
+  // GitHub's branches as they are now, not the workspace's: the PR is between those.
+  for (const b of [head, base]) {
+    if (!(await git(repo.path, "check-ref-format", "--branch", b).then(() => true, () => false))) throw new UserError(`Not done: \`${b}\` isn't a branch name.`);
+    await git(repo.path, "fetch", "--quiet", "origin", `+refs/heads/${b}:refs/remotes/origin/${b}`).catch(() => {
+      throw new UserError(`Not done: \`${b}\` isn't a branch on GitHub in ${repo.slug}.`);
+    });
+  }
+  const ahead = Number(await git(repo.path, "rev-list", "--count", `origin/${base}..origin/${head}`));
+  const open = await openPrBetween(repo.slug, head, base);
+  if (!ahead && !open) throw new UserError(`Not done: \`${base}\` already has everything on \`${head}\`, so there's nothing to open a PR for.`);
+  await allowWrite(ctx, "pr-between", [`${repo.slug} \`${head}\` into \`${base}\`${open ? ` (PR ${open})` : ""}`]);
+  const gh = await findRealGh();
+  let said;
+  if (open) {
+    await execFileP(gh, ["pr", "edit", open, "--title", title, ...(body ? ["--body", body] : [])], { cwd: repo.path }).catch((err) => {
+      throw new UserError(`couldn't update the PR. GitHub said: ${String(err.stderr || "gh pr edit failed").trim().slice(-400)}`);
+    });
+    log("pr description updated", { issue: ctx.issue.identifier, url: open });
+    said = `Updated the title${body ? " and description" : ""} of ${open} (\`${head}\` into \`${base}\`)`;
+  } else {
+    const { stdout } = await execFileP(gh, ["pr", "create", "--draft", "--repo", repo.slug, "--head", head, "--base", base, "--title", title, "--body", body], { cwd: repo.path }).catch((err) => {
+      // gh's error message repeats the whole command line (PR body included): show stderr only.
+      throw new UserError(`couldn't open the PR. GitHub said: ${String(err.stderr || "gh pr create failed").trim().slice(-400)}`);
+    });
+    const prUrl = stdout.trim().split("\n").pop();
+    // Watched like the agent's PRs, but not its own (`own-pr`): what it ships is others' work, which Linus doesn't review.
+    addWatch(ctx.issue.id, prUrl);
+    log("draft PR opened", { issue: ctx.issue.identifier, url: prUrl, head, base });
+    said = `Opened draft PR ${prUrl}: \`${head}\` into \`${base}\`, ${ahead} commit${ahead === 1 ? "" : "s"}`;
+  }
+  // On the task too, like every other GitHub write.
+  await pc.comment(ctx.issue.id, `${repo.slug}: ${said}.`).catch(() => {});
+  return `${said}.`;
+}
+
+/** The open PR from `head` into `base` in `repo`, if there is one. */
+async function openPrBetween(repo, head, base) {
+  const query = `head=${encodeURIComponent(`${repo.split("/")[0]}:${head}`)}&base=${encodeURIComponent(base)}`;
+  try {
+    const { stdout } = await execFileP(await findRealGh(), ["api", `repos/${repo}/pulls?${query}&state=open`]);
+    return JSON.parse(stdout)[0]?.html_url ?? null;
+  } catch (err) {
+    log("open pr lookup failed", { repo, head, base, err: String(err.stderr || err.message).slice(0, 300) });
+    return null;
+  }
 }
 
 /**

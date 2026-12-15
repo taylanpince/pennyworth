@@ -21,6 +21,7 @@ const RULES = (user, primerEnabled = true, followUps = false, prWrites = []) => 
   - \`pennyworth status\`: the task's branches, their PRs (review, checks, mergeability) and the merge queue, read now.
   - \`pennyworth push [<org/repo> <branch>]…\`: push the task's branches, or the ones named. A branch you rebased or amended after it was pushed replaces its earlier version, so rebasing is fine.
   - \`pennyworth pr [<org/repo> <branch>]… [--title <title> --body-file <file>]\`: push, and open a draft PR for each branch, into the branch it was made from. For a single branch you may write the title and description, for the repository's reviewers: plain, no internal names and no "Generated with" footer; without them, one is written from the commits. On a branch whose PR is already open (whoever opened it), \`--title\` and \`--body-file\` replace that PR's title and description; either one alone leaves the other as it is.
+  - \`pennyworth pr <org/repo> --head <branch> --base <branch> --title <title> [--body-file <file>]\`: a draft PR between two branches already on GitHub, such as a release branch into the main one, when ${user} asks for it; nothing is pushed. The title is required and, like the description, written for the repository's reviewers. On a PR already open between them, it replaces its title and description.
   - \`pennyworth merge <PR link>… [--gap <minutes>]\`: merge PRs one at a time, in that order, after your run ends, each once it's approved with green checks.
 ${prWritesLines(user, prWrites)}${primerEnabled ? `  - \`pennyworth primer [<Primer link>]\`: when ${user} wants the result on Primer (a Primer document or report, in any words), publish \`.pennyworth/primer.md\` (or \`.pennyworth/primer.html\`) there after your run, and again after later runs that change it. With a link, it becomes a new version of that existing document (someone else's too, such as Alfred's) instead of a new one: use it when ${user} asks for a new version of a document. \`pennyworth --help\` lists the commands without doing anything.\n` : ""}  - \`pennyworth pass <name>\`: when ${user}'s latest message is for another agent on this task (Ursula writes drafts${primerEnabled ? ", Slack drafts and Primer documents" : " and Slack drafts"}; Alfred researches and posts GitHub comments, issues and reviews; the other Engineers work in code), pass it on to them word for word, and say so in one line instead of doing their part.
   - \`pennyworth share <file>...\`: attach files from your workspace to this task now, for ${user} and the rest of the crew: data, tables, exports, logs, scripts or reports another agent needs (Ursula writing a report from your findings, Alfred answering from them). They read attached files; they can't read your workspace, and a long table pasted into a reply gets cut. Files you leave in \`.pennyworth/out/\` are attached after every run too. Never share credentials, keys or personal data that isn't needed.
@@ -51,6 +52,10 @@ export const TOOL_NEWS = [
   {
     version: 2,
     text: (user) => `- Files you made for ${user}: name each by its path in your workspace, in backticks (\`impact/summary.md\`), in your reply. The runner attaches it to the task and turns the path into a download, so don't paste its contents.`,
+  },
+  {
+    version: 3,
+    text: (user) => `- \`pennyworth pr <org/repo> --head <branch> --base <branch> --title <title> [--body-file <file>]\` opens a draft PR between two branches already on GitHub, such as a release branch into the main one, when ${user} asks for it; nothing is pushed. On a PR already open between them, it replaces its title and description.`,
   },
 ];
 export const TOOL_NEWS_LATEST = TOOL_NEWS.at(-1).version;
