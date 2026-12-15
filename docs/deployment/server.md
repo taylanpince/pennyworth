@@ -47,6 +47,7 @@ How a server install is put together (D-84). The steps to set one up are in the 
   3. `paperclip-setup.mjs` if the agents' config changed, and a runner restart if its code changed.
 - **Checks:** the healthcheck's failing checks are compared before and after, so a sign-in that was already expired doesn't count. A new failure, or failing security checks, rolls back the same way: back to the previous commit, never to retry this one. Then it files a task for you.
 - **Needs a person:** a change to the example config or to `provision-ubuntu.sh` also files a task. Those need you: new config keys, or a root run of the setup.
+- **Another install** (a personal instance on its own names) runs the same script: its runner unit, runner state and the Compose services it runs come from its `.env` (`docs/deployment/instances.md`).
 - **Where to look:** `journalctl --user -u pennyworth-deploy`, plus `~/.local/state/pennyworth-deploy/` (`last.log`, `deployed`, `rolled-back`).
 
 ## Moving an existing install onto a server

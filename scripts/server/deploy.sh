@@ -23,7 +23,13 @@ set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo"
 state="${PENNYWORTH_DEPLOY_STATE:-$HOME/.local/state/pennyworth-deploy}"
-runner_db="${PENNYWORTH_RUNNER_STATE_DIR:-$HOME/.local/state/pennyworth-runner}/state.sqlite"
+# Another install on its own names (docs/deployment/instances.md) sets them in its .env, as backup.sh and
+# restore.sh take them; the environment wins. Unset, everything is Pennyworth's, and every service runs.
+dotenv() { [ -f .env ] || return 0; (set -a; . ./.env >/dev/null 2>&1; printf '%s' "${!1:-}"); }
+setting() { local v="${!1:-}"; [ -n "$v" ] || v="$(dotenv "$1")"; printf '%s' "${v:-$2}"; }
+runner_db="$(setting PENNYWORTH_RUNNER_STATE_DIR "$HOME/.local/state/pennyworth-runner")/state.sqlite"
+runner_service="$(setting PENNYWORTH_RUNNER_SERVICE pennyworth-runner)"
+read -ra services <<< "$(setting PENNYWORTH_DEPLOY_SERVICES "")"   # empty: every service in the compose files
 mkdir -p "$state"
 exec 9> "$state/lock"
 flock -n 9 || { echo "another deploy is running"; exit 0; }
@@ -53,7 +59,15 @@ ci="$(gh api "repos/$slug/commits/$target/check-runs?check_name=ci" --jq '[.chec
 
 changed="$(git diff --name-only "$current" "$target")"
 touches() { grep -qE "$1" <<< "$changed"; }
-runner_busy() { [ -f "$runner_db" ] && [ "$(sqlite3 -readonly "$runner_db" "SELECT count(*) FROM jobs WHERE status = 'running'" 2>/dev/null || echo 0)" != 0 ]; }
+running_jobs() { # the sqlite3 CLI, or the runner's own Node where a host has none
+  if command -v sqlite3 >/dev/null; then
+    sqlite3 -readonly "$runner_db" "SELECT count(*) FROM jobs WHERE status = 'running'"
+  else
+    node -e 'const d = new (require("node:sqlite").DatabaseSync)(process.argv[1], { readOnly: true });
+console.log(d.prepare("SELECT count(*) AS n FROM jobs WHERE status = ?").get("running").n)' "$runner_db"
+  fi
+}
+runner_busy() { [ -f "$runner_db" ] && [ "$(running_jobs 2>/dev/null || echo 0)" != 0 ]; }
 if touches '^services/runner/' && runner_busy; then
   log "waiting for $short: a coding job is running and the runner has to restart"; exit 0
 fi
@@ -83,12 +97,12 @@ apply() { # from to: bring what runs here from one commit to the other
   local data
   data="$(set -a; . ./.env; printf '%s' "${PENNYWORTH_DATA_DIR:-./data}")"
   mkdir -p "$data/primer-mcp" || return 1
-  docker compose up -d --build --quiet-pull || return 1
+  docker compose up -d --build --quiet-pull "${services[@]}" || return 1
   if grep -qE '^(config/paperclip\.example\.yaml|config/agents/|scripts/paperclip-setup\.mjs)' <<< "$diff"; then
     node scripts/paperclip-setup.mjs < /dev/null || return 1
   fi
   if grep -q '^services/runner/' <<< "$diff"; then
-    systemctl --user restart pennyworth-runner || return 1
+    systemctl --user restart "$runner_service" || return 1
   fi
 }
 
