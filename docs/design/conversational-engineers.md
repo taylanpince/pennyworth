@@ -61,6 +61,7 @@ One CLI, `pennyworth`, on the job's PATH. It talks to a loopback endpoint in the
 | `pennyworth repo <org/name>` | Clone another repository into the workspace (today's `pennyworth-repo`) | Allowed orgs; public repositories read-only (D-35) |
 | `pennyworth push [<repo> <branch>…]` | Publish the task's branches, or the ones named | Branch-name and leak checks (D-32), lease rule (D-49), allowed orgs. **Needs the user's word** |
 | `pennyworth pr [<repo> <branch>…]` | Push, and open a draft PR for each branch | As push, plus the public PR text checks. **Needs the user's word** |
+| `pennyworth pr <repo> --head <branch> --base <branch> --title <title>` | A draft PR between two branches already on GitHub (a release PR), or a new title and description on the open one (D-101) | Allowed orgs, branches on GitHub, the public PR text checks; nothing pushed. **Always needs the user's word** |
 | `pennyworth merge <PR>… [--gap <minutes>]` | Queue PRs to merge one at a time, in order | The merge queue (D-46): approved, green, mergeable, base green, or it stops. **Needs the user's word** |
 | `pennyworth engine <claude\|codex\|openrouter> [model]` | Switch the engine or model when the user asks | Moves the picker (D-20); the next turn runs there |
 
