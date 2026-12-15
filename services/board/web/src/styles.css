@@ -146,6 +146,34 @@ kbd {
 .show-group button:hover { color: var(--text); }
 .show-group button.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .topbar .icon-btn { font-weight: 600; }
+/* Desktop top bar, compact: nothing wraps, and only the search box gives way when space runs out. */
+.app:not(.mobile) .topbar { gap: 6px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+.app:not(.mobile) .topbar > * { flex: none; }
+.app:not(.mobile) .topbar > .spacer { flex: 1 1 0; min-width: 0; }
+.app:not(.mobile) .topbar > .search { flex: 0 1 220px; min-width: 110px; }
+.app:not(.mobile) .topbar .search input { width: 100%; max-width: none; padding: 5px 9px; }
+.app:not(.mobile) .topbar .brand { margin-right: 4px; }
+.app:not(.mobile) .topbar .btn { padding: 4px 10px; }
+.app:not(.mobile) .topbar .sections button { padding: 3px 10px; }
+.show-group button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.show-group .btn-count { padding: 0 4px; line-height: 16px; }
+@media (max-width: 1280px) {
+  .app:not(.mobile) .topbar .brand span, .app:not(.mobile) .show-label { display: none; }
+}
+/* Narrow desktop windows: the phone and help links go (their shortcuts stay), everything else tightens. */
+@media (max-width: 1100px) {
+  .app:not(.mobile) .topbar { gap: 4px; }
+  .app:not(.mobile) .topbar > .search { min-width: 80px; }
+  .app:not(.mobile) .topbar .sections button { padding: 3px 7px; font-size: 13px; }
+  .app:not(.mobile) .show-group button { padding: 2px 7px; }
+  .app:not(.mobile) .topbar .btn { padding: 4px 8px; font-size: 13px; }
+  .app:not(.mobile) .topbar .icon-btn.narrow-hide { display: none; }
+}
+.topbar .new-icon { display: none; }
+@media (max-width: 960px) {
+  .app:not(.mobile) .topbar .new-label { display: none; }
+  .app:not(.mobile) .topbar .new-icon { display: inline-flex; }
+}
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
 
 .offline { padding: 6px 16px; background: #fff3bf; color: #5c4400; font-size: 13px; }

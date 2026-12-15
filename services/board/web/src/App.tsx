@@ -624,15 +624,15 @@ export function App() {
           </a>
         )}
         <button className="btn primary" onClick={() => setCreating(true)} title="New task (c)">
-          {mobile ? <PlusIcon /> : "New task"}
+          {mobile ? <PlusIcon /> : <><span className="new-icon"><PlusIcon /></span><span className="new-label">New task</span></>}
         </button>
         {session?.mode === "local" && session.lan && !mobile && (
-          <a className="icon-btn" href="#/phone" title="Open the board on your phone">
+          <a className="icon-btn narrow-hide" href="#/phone" title="Open the board on your phone">
             <PhoneIcon />
           </a>
         )}
         {!mobile && (
-          <a className="icon-btn" href="#/help" title="Keyboard shortcuts (?)">
+          <a className="icon-btn narrow-hide" href="#/help" title="Keyboard shortcuts (?)">
             ?
           </a>
         )}
