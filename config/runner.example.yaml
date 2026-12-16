@@ -67,6 +67,10 @@ jira:
 # never OpenRouter. buildkite-mcp on loopback (token: $PENNYWORTH_SECRETS_DIR/buildkite_mcp_token).
 buildkite:
   url: http://127.0.0.1:3130/mcp
+# Ashby, job applicants and their resumes, reads only, for Claude Code and Codex jobs only (D-103); never OpenRouter.
+# ashby-mcp's /mcp/read on loopback (token: $PENNYWORTH_SECRETS_DIR/ashby_mcp_read_token).
+ashby:
+  url: http://127.0.0.1:3131/mcp/read
 gcp:
   credentials: ~/.config/pennyworth/gcloud/application_default_credentials.json
   # Projects jobs are told to start with; the first is gcloud's default.

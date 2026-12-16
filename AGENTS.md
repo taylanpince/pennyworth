@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-100) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-103) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -9,7 +9,7 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
 ├── pennyworth-runner (systemd --user, node, runs AS THE USER)   services/runner/
 │     polls Paperclip: engineer tasks → Codex/Claude Code/OpenRouter jobs in per-task workspaces under ~/pennyworth/tasks (D-41);
 │                      what a job makes for others (Primer document, .pennyworth/out/) is attached to its task (D-54),
-│                      Claude Code and Codex jobs read Grafana and Google Cloud (D-48), Slack and Glean (D-51), ClickHouse (D-57), AWS (D-59), Cloudflare (D-64), Jira and Confluence (D-69), Buildkite (D-82), read-only,
+│                      Claude Code and Codex jobs read Grafana and Google Cloud (D-48), Slack and Glean (D-51), ClickHouse (D-57), AWS (D-59), Cloudflare (D-64), Jira and Confluence (D-69), Buildkite (D-82), Ashby (D-103), read-only,
 │                      or a merge queue for the PRs a task lists, in code (D-46)
 │                      its own PRs watched: reviews and failed checks start the author's next turn (D-71),
 │                      and reviewed by Linus on two models from other families at once, fixes and re-reviews in rounds (D-72, D-78);
@@ -49,6 +49,9 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
     │                        reads only on 127.0.0.1:3129/mcp/read, with their own token, for Engineer jobs; Settings sign-in (D-69)
     ├── buildkite-mcp        proxy to Buildkite's hosted MCP, its read-only endpoint, signed in with the read scope only: pipelines, builds,
     │                        jobs and their logs, for Engineer jobs on 127.0.0.1:3130 and the Assistant; board sign-in (D-82)
+    ├── ashby-mcp            proxy to Ashby's MCP server, signed in from Settings: candidates, resumes, application answers, jobs and pipelines
+    │                        for the Assistant and the Writer; notes on candidates for the Assistant on the user's word; reads only on
+    │                        127.0.0.1:3131/mcp/read, with their own token, for jobs (D-103)
     ├── github-mcp           GitHub issues/PRs with the user's gh token: read; when asked, in GITHUB_COMMENT_ORGS: comment, open issues (on a project board),
     │                        close/label/assign issues, review PRs, re-run failed CI (D-39, D-42, D-46)
     └── board                127.0.0.1:3120 task board: buckets/rank in its SQLite, everything else via Paperclip as the user (D-22);
@@ -99,6 +102,7 @@ npm test --prefix services/grafana-mcp
 npm test --prefix services/clickhouse-mcp
 npm test --prefix services/cloudflare-mcp
 npm test --prefix services/buildkite-mcp
+npm test --prefix services/ashby-mcp
 npm test --prefix services/jira-mcp
 npm test --prefix services/runner                  # node --test; test/flow.test.mjs runs the real runner against a fake Paperclip and fake engines
 npm test --prefix services/board                   # vitest (server); npm run typecheck --prefix services/board covers the web app
@@ -109,7 +113,7 @@ npm run eval:busy --prefix services/runner         # comments that arrive during
 npx tsc --noEmit -p services/<svc>/tsconfig.json   # typecheck TS services
 
 # deploy
-docker compose up -d --build <ops-mcp|google-workspace-mcp|slack-mcp|telegram-mcp|primer-mcp|glean-mcp|github-mcp|grafana-mcp|clickhouse-mcp|cloudflare-mcp|jira-mcp|buildkite-mcp|board>   # after code changes
+docker compose up -d --build <ops-mcp|google-workspace-mcp|slack-mcp|telegram-mcp|primer-mcp|glean-mcp|github-mcp|grafana-mcp|clickhouse-mcp|cloudflare-mcp|jira-mcp|buildkite-mcp|ashby-mcp|board>   # after code changes
 docker compose up -d paperclip                     # after compose env/entrypoint changes (--build after services/paperclip changes)
 node scripts/paperclip-setup.mjs                   # after config/paperclip.yaml or config/agents/*.md changes (idempotent)
 systemctl --user restart pennyworth-runner         # after services/runner changes
@@ -129,7 +133,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
   docker compose exec -T paperclip node /tmp/mcp-call.mjs http://ops-mcp:8080/mcp <tool> '<json>' "$(cat ~/.config/pennyworth/ops_mcp_token)"
   ```
 
-  Use `--list` in place of the tool name to list tools. The tokens for the other servers are `google_mcp_token`, `slack_mcp_token`, `telegram_mcp_token` (`http://telegram-mcp:8083/mcp`), `primer_mcp_token` (`http://primer-mcp:8084/mcp`), `glean_mcp_token` (`http://glean-mcp:8085/mcp`), `github_mcp_token` (`http://github-mcp:8086/mcp`), `grafana_mcp_token` (`http://grafana-mcp:8087/mcp`), `clickhouse_mcp_token` (`http://clickhouse-mcp:8088/mcp`), `cloudflare_mcp_token` (`http://cloudflare-mcp:8091/mcp`), `jira_mcp_token` (`http://jira-mcp:8092/mcp`) and `buildkite_mcp_token` (`http://buildkite-mcp:8093/mcp`).
+  Use `--list` in place of the tool name to list tools. The tokens for the other servers are `google_mcp_token`, `slack_mcp_token`, `telegram_mcp_token` (`http://telegram-mcp:8083/mcp`), `primer_mcp_token` (`http://primer-mcp:8084/mcp`), `glean_mcp_token` (`http://glean-mcp:8085/mcp`), `github_mcp_token` (`http://github-mcp:8086/mcp`), `grafana_mcp_token` (`http://grafana-mcp:8087/mcp`), `clickhouse_mcp_token` (`http://clickhouse-mcp:8088/mcp`), `cloudflare_mcp_token` (`http://cloudflare-mcp:8091/mcp`), `jira_mcp_token` (`http://jira-mcp:8092/mcp`), `buildkite_mcp_token` (`http://buildkite-mcp:8093/mcp`) and `ashby_mcp_token` (`http://ashby-mcp:8095/mcp`).
 - **Paperclip API as the user:** `Authorization: Bearer $(cat ~/.config/pennyworth/paperclip_board_key)`. The company ID is in `config/system.yaml`.
 - **Agent run logs:** `data/paperclip/instances/default/data/run-logs/<company>/<agent>/<run>.ndjson`. The `chunk` fields contain Codex JSON events.
 - **Runner:** `journalctl --user -u pennyworth-runner`, plus job logs in `~/.local/state/pennyworth-runner/logs/`.
@@ -343,6 +347,13 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **Three locks, keep all of them.** The sign-in asks for Buildkite's `read` scope and refuses one granted `write` (`services/buildkite-mcp/src/policy.ts`), `BUILDKITE_MCP_URL` is the `/mcp/readonly` endpoint, and `READ_TOOLS`/`NEVER` expose reads only. Never sign it in with an API token instead: its scopes would be the only check.
 - **Some reads hand out secrets:** `access_token` returns the token itself, `get_job_env` a job's environment, and the cluster secret tools what their names say. They stay off the list; check what a new read returns before adding it (jira-mcp's rule).
 - **Retrying a failed job is a write.** Agents name the job and the user retries it. If that becomes an agent's job, make it one write on the user's word, checked by `authorize()`, not the `write` scope on the proxy.
+
+### Ashby (D-103)
+
+- **The scope reads and writes; the tool lists are the only lock.** Ashby has one scope for its MCP server (`mcp`). `READ_TOOLS`, `WRITE_TOOLS` (`add_note_to_candidate`, the Assistant's only, on `/mcp`) and `NEVER` in `services/ashby-mcp/src/policy.ts` are what stands between an agent and moving, archiving or emailing a candidate: archiving sends the candidate Ashby's automatic email. Never add a write without the user asking for it and a check of what it does, never loosen `NEVER`, and keep the `/mcp/read` split for jobs. Ashby adds tools, writes among them: the proxy logs the upstream list next to the exposed one on connect.
+- **One budget for everyone:** Ashby allows 120 units a minute per user. `Budget` keeps all callers under 100, waiting up to 45 seconds (under Codex's 60-second tool wait) before `ashby_rate_limited`. Don't raise the wait past what Codex waits, and don't give callers separate budgets: Ashby counts them as one user.
+- **Candidates' data is personal data about people outside the company.** Never OpenRouter (`observes`), never the scouts, the supervisor or Lucius, never Primer unless the user asks. Sorting is on the work only; the prompts say so, keep it when you change them.
+- **The sign-in's issuer is OpenID under a path** (`mcp-auth.ashbyhq.com/oidc`): RFC 8414's address answers an HTML error page, so `discover` falls back to `openid-configuration`. Who signed in comes from the `id_token`; there's no tool for it.
 
 ### Jira and Confluence (D-69)
 

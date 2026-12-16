@@ -111,6 +111,13 @@ export class BuildkiteAuth extends McpAuth {
   }
 }
 
+/** Ashby, the user's recruiting system (D-103): reads for Alfred, Ursula and the jobs, notes on candidates for Alfred. */
+export class AshbyAuth extends McpAuth {
+  constructor(baseUrl: string, token: string, log?: Logger, fetchImpl?: typeof fetch) {
+    super("Ashby", "ashby-mcp", baseUrl, token, log, fetchImpl);
+  }
+}
+
 /** Jira and Confluence on every Atlassian account the user adds (D-69): reads for everyone, Jira writes for Alfred. */
 export class JiraAuth extends McpAuth {
   constructor(baseUrl: string, token: string, log?: Logger, fetchImpl?: typeof fetch) {

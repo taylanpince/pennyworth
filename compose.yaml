@@ -24,7 +24,7 @@ services:
       - /bin/sh
       - -c
       # Also exports the bearer tokens Codex sends to ops-mcp, google-workspace-mcp, slack-mcp, telegram-mcp, primer-mcp, glean-mcp, github-mcp,
-      # clickhouse-mcp, cloudflare-mcp, jira-mcp and buildkite-mcp (bearer_token_env_var in the shared Codex config). $$ escapes compose interpolation.
+      # clickhouse-mcp, cloudflare-mcp, jira-mcp, buildkite-mcp and ashby-mcp (bearer_token_env_var in the shared Codex config). $$ escapes compose interpolation.
       - >-
         export BETTER_AUTH_SECRET="$$(cat /run/secrets/paperclip_auth_secret)"
         PAPERCLIP_AGENT_JWT_SECRET="$$(cat /run/secrets/paperclip_agent_jwt_secret)"
@@ -39,6 +39,7 @@ services:
         PENNYWORTH_CLOUDFLARE_MCP_TOKEN="$$(cat /run/secrets/cloudflare_mcp_token)"
         PENNYWORTH_JIRA_MCP_TOKEN="$$(cat /run/secrets/jira_mcp_token)"
         PENNYWORTH_BUILDKITE_MCP_TOKEN="$$(cat /run/secrets/buildkite_mcp_token)"
+        PENNYWORTH_ASHBY_MCP_TOKEN="$$(cat /run/secrets/ashby_mcp_token)"
         PENNYWORTH_BOARD_TOKEN="$$(cat /run/secrets/board_internal_token)"
         PENNYWORTH_WHATSAPP_MCP_TOKEN="$$(cat /run/secrets/whatsapp_mcp_token 2>/dev/null || true)"
         PENNYWORTH_CALENDAR_WRITE_TOKEN="$$(cat /run/secrets/calendar_write_token 2>/dev/null || true)"
@@ -85,6 +86,8 @@ services:
       - jira_mcp_token
       # The Assistant's Buildkite reads (D-82).
       - buildkite_mcp_token
+      # Ashby (D-103): the Assistant's reads and notes on candidates, the Writer's reads (enabled_tools).
+      - ashby_mcp_token
       # The Assistant's calendar writes (D-90).
       - calendar_mcp_token
       # The board's internal API, for the Assistant's task_schedule / task_recurring (D-25).
@@ -445,6 +448,40 @@ services:
       - backplane
       - egress
 
+  # Ashby, the user's recruiting system, through Ashby's MCP server (ASHBY_MCP_URL, mcp.ashbyhq.com/mcp/v1), signed in
+  # from Settings (D-103): candidates, resumes and application answers, jobs and pipelines. Its one scope reads and
+  # writes, so the tool lists are the boundary (services/ashby-mcp/src/policy.ts): /mcp, reads and a note on a candidate
+  # for the Assistant, on the user's word; /mcp/read, with its own token, reads only, for the runner's jobs.
+  ashby-mcp:
+    <<: *hardening
+    build: ./services/ashby-mcp
+    image: pennyworth/ashby-mcp:local
+    user: "${PUID:-1000}:${PGID:-100}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    environment:
+      ASHBY_MCP_URL: "${ASHBY_MCP_URL:-}"
+      ASHBY_STATE_DIR: /state
+      MCP_TOKEN_FILE: /run/secrets/ashby_mcp_token
+      MCP_READ_TOKEN_FILE: /run/secrets/ashby_mcp_read_token
+      # The board's sign-in endpoints: state, and starting or finishing a sign-in.
+      ASHBY_AUTH_TOKEN_FILE: /run/secrets/ashby_auth_token
+    volumes:
+      # Read-write: the registered client and the token pair, refreshed here.
+      - ${PENNYWORTH_SECRETS_DIR}/ashby:/state
+    secrets:
+      - ashby_mcp_token
+      - ashby_mcp_read_token
+      - ashby_auth_token
+    dns: [1.1.1.1, 8.8.8.8]   # see paperclip
+    ports:
+      # Loopback only, for the runner's jobs on the host: /mcp/read with its own token (D-51).
+      - "127.0.0.1:3131:8095"
+    networks:
+      - backplane
+      - egress
+
   # GitHub issues and pull requests: read, and comment or open issues in GITHUB_COMMENT_ORGS (D-39, D-42). Holds
   # the user's gh token; services/github-mcp/src/github.ts allows only those requests.
   # The Assistant's events on the user's calendar (D-90): the main Google sign-in's primary account, read-only here,
@@ -544,6 +581,7 @@ services:
       - jira_auth_token     # Jira's accounts: state, adding and removing one (D-69); not the MCP tokens
       - primer_auth_token   # Primer sign-in state and sign-in only (D-66); not the MCP tokens
       - buildkite_auth_token # Buildkite sign-in state and sign-in only (D-82); not the MCP token
+      - ashby_auth_token    # Ashby sign-in state and sign-in only (D-103); not the MCP tokens
       - calendar_gate_token  # calendar-mcp asking the board to check a write, and its sign-in state for Settings (D-90)
     ports:
       - "127.0.0.1:3120:3120"
@@ -628,6 +666,12 @@ secrets:
     file: ${PENNYWORTH_SECRETS_DIR}/buildkite_mcp_token
   buildkite_auth_token:
     file: ${PENNYWORTH_SECRETS_DIR}/buildkite_auth_token
+  ashby_mcp_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/ashby_mcp_token
+  ashby_mcp_read_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/ashby_mcp_read_token
+  ashby_auth_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/ashby_auth_token
   jira_mcp_token:
     file: ${PENNYWORTH_SECRETS_DIR}/jira_mcp_token
   jira_mcp_read_token:

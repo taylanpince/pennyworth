@@ -90,8 +90,12 @@ apply() { # from to: bring what runs here from one commit to the other
   # needs no one on the server. Only random bearer tokens, never a sign-in.
   local secrets t
   secrets="$(set -a; . ./.env; printf '%s' "$PENNYWORTH_SECRETS_DIR")"
-  for t in calendar_mcp_token calendar_gate_token; do
+  for t in calendar_mcp_token calendar_gate_token ashby_mcp_token ashby_mcp_read_token ashby_auth_token; do
     [ -s "$secrets/$t" ] || (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$secrets/$t") || return 1
+  done
+  # A sign-in's own folder, new in a commit (D-103): made 0700 as the user, or compose makes it as root.
+  for t in ashby; do
+    [ -d "$secrets/$t" ] || (umask 077; mkdir "$secrets/$t") || return 1
   done
   # Data folders, new in a commit, made as the user before compose would make them as root.
   local data

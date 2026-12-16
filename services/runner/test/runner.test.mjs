@@ -204,6 +204,26 @@ describe("engines, modes and shells", () => {
     assert.equal(or.env.BUILDKITE_MCP_TOKEN, undefined);
     assert.doesNotMatch(or.env.OPENCODE_CONFIG_CONTENT, /buildkite|3130/);
     assert.match(observeSection("Taylan", { buildkite: true }), /\*\*Buildkite\*\*.*tail_logs.*read scope only/);
+  });
+
+  // D-103: Ashby, reads only on /mcp/read, for Claude Code and Codex only.
+  it("gives Claude Code and Codex Ashby's read endpoint, never OpenRouter", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reads-"));
+    for (const f of ["claude", "or", "ashby"]) writeFileSync(join(dir, f), `${f}-token\n`);
+    const c = { ...cfg, claudeTokenFile: join(dir, "claude"), claudeConfigDir: join(dir, "home"), openrouterKeyFile: join(dir, "or"), primerTokenFile: join(dir, "missing"), ashbyMcpUrl: "http://127.0.0.1:3131/mcp/read", ashbyTokenFile: join(dir, "ashby"), sandbox: { extra_writable_roots: [] } };
+    const claude = buildCommand({ cfg: c, engine: { kind: "claude" }, worktree: "/w" });
+    const servers = JSON.parse(claude.argv[claude.argv.indexOf("--mcp-config") + 1]).mcpServers;
+    assert.deepEqual(servers, { ashby: { type: "http", url: "http://127.0.0.1:3131/mcp/read", headers: { Authorization: "Bearer ${ASHBY_MCP_TOKEN}" } } });
+    assert.equal(claude.env.ASHBY_MCP_TOKEN, "ashby-token");
+    assert.ok(!claude.argv.join(" ").includes("ashby-token"), "tokens only in the environment");
+    const codex = buildCommand({ cfg: c, engine: { kind: "codex" }, worktree: "/w", lastMessageFile: "/x" }).argv;
+    assert.ok(codex.includes('mcp_servers.ashby.url="http://127.0.0.1:3131/mcp/read"'));
+    assert.ok(codex.includes("mcp_servers.ashby.tool_timeout_sec=180"));
+    const or = buildCommand({ cfg: c, engine: { kind: "openrouter", model: "z-ai/glm" }, worktree: "/w" });
+    assert.equal(or.env.ASHBY_MCP_TOKEN, undefined);
+    assert.doesNotMatch(or.env.OPENCODE_CONFIG_CONTENT, /ashby|3131/);
+    assert.match(observeSection("Taylan", { ashby: true }), /\*\*Ashby\*\*.*filter_records.*never on a name.*never in a Primer document/);
+    assert.doesNotMatch(observeSection("Taylan", { ashby: false, grafana: true }), /Ashby/);
     assert.doesNotMatch(observeSection("Taylan", { buildkite: false, grafana: true }), /Buildkite/);
   });
 

@@ -159,6 +159,18 @@ else
   printf '  skip  buildkite (BUILDKITE_MCP_URL not set)\n'
 fi
 
+# Ashby for Alfred, Ursula and the runner's jobs (D-103), on loopback; the jobs' read endpoint, listing tools signs in.
+ashby_health="$(curl -s -m 10 http://127.0.0.1:3131/healthz 2>/dev/null)"
+if echo "$ashby_health" | grep -q '"ok":true'; then
+  ashbytoken="$(cat "${PENNYWORTH_SECRETS_DIR:-/nonexistent}/ashby_mcp_read_token" 2>/dev/null)"
+  check "ashby (read tools)" sh -c "curl -fsS -m 30 -X POST http://127.0.0.1:3131/mcp/read -H 'Authorization: Bearer $ashbytoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q get_candidate"
+elif [ -n "${ASHBY_MCP_URL:-}" ]; then
+  # Set up but not signed in, or Ashby stopped accepting the sign-in.
+  check "ashby sign-in" sh -c "echo '$(echo "$ashby_health" | cut -c1-140)' | grep -o '\"detail\":\"[^\"]*' | cut -d'\"' -f4 | grep . || echo 'ashby-mcp unreachable'; exit 1"
+else
+  printf '  skip  ashby (ASHBY_MCP_URL not set)\n'
+fi
+
 # Jira and Confluence on every Atlassian account added in Settings (D-69), on loopback; listing tools signs in.
 jira_health="$(curl -s -m 30 http://127.0.0.1:3129/healthz 2>/dev/null)"
 if echo "$jira_health" | grep -q '"ok":true'; then
