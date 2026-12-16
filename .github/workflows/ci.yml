@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [board, buildkite-mcp, clickhouse-mcp, cloudflare-mcp, github-mcp, glean-mcp, google-workspace-mcp,
+        service: [ashby-mcp, board, buildkite-mcp, clickhouse-mcp, cloudflare-mcp, github-mcp, glean-mcp, google-workspace-mcp,
                   grafana-mcp, jira-mcp, ops-mcp, primer-mcp, runner, slack-mcp, telegram-mcp, whatsapp-mcp, cli]
     defaults:
       run:

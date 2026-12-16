@@ -168,6 +168,14 @@ while IFS=$'\t' read -r c mounts ports privileged secopt capdrop netmode; do
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "jira-mcp: only its own token directory mounted" || fail "jira-mcp has unexpected mounts: $mounts"
       ;;
+    *ashby-mcp*)
+      # Loopback only, for the runner's jobs: /mcp/read with its own token, reads only (D-51, D-103).
+      [ "$ports" = '{"8095/tcp":[{"HostIp":"127.0.0.1","HostPort":"3131"}]}' ] \
+        && pass "ashby-mcp: published on 127.0.0.1:3131 only" || fail "ashby-mcp ports are not loopback 3131 only"
+      [ -z "$live" ] || read_split ashby 3131
+      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
+        && pass "ashby-mcp: only its own token directory mounted" || fail "ashby-mcp has unexpected mounts: $mounts"
+      ;;
     *github-mcp*)
       [ "$ports" = "{}" ] && pass "github-mcp: no published ports" || fail "github-mcp publishes ports"
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
@@ -264,6 +272,10 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # with it lists its tools, and only the Assistant's list has writes.
   jira_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const W=/^(createJiraIssue|editJiraIssue|transitionJiraIssue|addOrEditJiraIssueComment|executeWrite|executeDestructive)$/; process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("jira")).map(([k,a])=>{const t=a.enabled_tools?.jira; return k+(Array.isArray(t)?(t.some(n=>W.test(n))?"=writes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
   { [ -z "$jira_agents" ] || [ "$jira_agents" = "assistant=writes writer=reads " ] || [ "$jira_agents" = "assistant=writes " ]; } && pass "$a: Jira is disabled, or the Assistant's (with writes) and the Writer's (reads only)" || fail "$a: Jira given to: $jira_agents"
+  # Ashby (D-103): candidates' personal data, for the Assistant (reads and notes) and the Writer (reads only), never the
+  # scouts; every agent with it lists its tools, and only the Assistant's list has the note.
+  ashby_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("ashby")).map(([k,a])=>{const t=a.enabled_tools?.ashby; return k+(Array.isArray(t)?(t.includes("add_note_to_candidate")?"=notes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
+  { [ -z "$ashby_agents" ] || [ "$ashby_agents" = "assistant=notes writer=reads " ] || [ "$ashby_agents" = "assistant=notes " ]; } && pass "$a: Ashby is disabled, or the Assistant's (with notes) and the Writer's (reads only)" || fail "$a: Ashby given to: $ashby_agents"
   # The calendar (D-90): writes on the user's word, for the Assistant only, never the scouts or the Writer.
   cal_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).some(n=>/^calendar/.test(n))).map(([k])=>k+": ").sort().join(""))' "$a")"
   { [ -z "$cal_agents" ] || [ "$cal_agents" = "assistant: " ]; } && pass "$a: calendar writes are disabled or limited to the Assistant" || fail "$a: calendar writes given to: $cal_agents"
@@ -345,6 +357,17 @@ grep -qF '.refine((u) => u.startsWith("https://"), "https links only")' services
   && grep -q 'const server = buildServer(read ? readOnly(allowlist) : allowlist);' services/jira-mcp/src/main.ts \
   && grep -q 'jiraTokenFile: join(secrets, "jira_mcp_read_token")' services/runner/src/config.mjs \
   && pass "jira-mcp asks for Jira read/search/write and Confluence reads only, never exposes deletes, worklogs or Confluence writes, and jobs get reads only (services/jira-mcp/src/policy.ts)" || fail "jira-mcp: scopes, the sign-in check, the tool lists or the read split changed"
+# Ashby (D-103): its one scope reads and writes, so the tool lists are the boundary: the sign-in asks for Ashby's own
+# scopes and refuses one granted more, a note on a candidate is the one write (/mcp only), nothing that moves, archives,
+# adds or contacts a candidate is ever exposed, and jobs get /mcp/read.
+[ "$(sed -n 's/^export const SCOPES = \[\(.*\)\];/\1/p' services/ashby-mcp/src/policy.ts | tr -d '" ')" = "openid,mcp,offline_access" ] \
+  && grep -q 'const extra = granted ? extraScopes(granted) : \[\];' services/ashby-mcp/src/signin.ts \
+  && [ "$(sed -n 's/^export const WRITE_TOOLS = \[\(.*\)\];/\1/p' services/ashby-mcp/src/policy.ts | tr -d '" ')" = "add_note_to_candidate" ] \
+  && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/ashby-mcp/src/policy.ts | grep -qE '"(create|change|consider|archive|move|delete|update|add|send|submit)' \
+  && grep -qF 'const NEVER = /(create|change|consider|archive|move|delete|remove|update|edit|send|email|schedul(e|ing)_|offer|submit_|reject|hire|transfer|merge|add_(?!note_to_candidate$))/i;' services/ashby-mcp/src/policy.ts \
+  && grep -q 'const server = buildServer(read ? readOnly(allowlist) : allowlist);' services/ashby-mcp/src/main.ts \
+  && grep -q 'ashbyTokenFile: join(secrets, "ashby_mcp_read_token")' services/runner/src/config.mjs \
+  && pass "ashby-mcp asks for Ashby's own scopes only, exposes reads and notes on candidates only, and jobs get reads only (services/ashby-mcp/src/policy.ts)" || fail "ashby-mcp: scopes, the sign-in check, the tool lists or the read split changed"
 # Engineer jobs' Google Cloud (D-53): the user's own access, read-only by the prompt's rule; jobs get a
 # one-hour access token only, never the sign-in's refresh token.
 grep -q '\*\*Read only:\*\* describe, list, get, read and get-iam-policy commands' services/runner/src/prompt.mjs \

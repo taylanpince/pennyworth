@@ -98,6 +98,9 @@ export function loadConfig() {
     // Buildkite reads for Claude Code and Codex jobs (D-82): buildkite-mcp's loopback port.
     buildkiteMcpUrl: env.BUILDKITE_RUNNER_URL ?? cfg.buildkite?.url ?? "http://127.0.0.1:3130/mcp",
     buildkiteTokenFile: join(secrets, "buildkite_mcp_token"),
+    // Ashby reads for Claude Code and Codex jobs (D-103): ashby-mcp's /mcp/read, with a token of its own.
+    ashbyMcpUrl: env.ASHBY_RUNNER_URL ?? cfg.ashby?.url ?? "http://127.0.0.1:3131/mcp/read",
+    ashbyTokenFile: join(secrets, "ashby_mcp_read_token"),
     gcp: {
       credentialsFile: gcpCredentials,
       projects: (cfg.gcp?.projects ?? []).filter(Boolean),
