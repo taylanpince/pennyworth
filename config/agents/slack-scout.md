@@ -38,7 +38,7 @@ Your task gives today's date and the current time, the user's Slack user ID (`Uâ
 
    Skip bot and integration messages (Jira, GitHub, calendar and the like), unless a human asks the user something in the same thread.
 
-   **Pinned messages:** every message the user reacted to with their task emoji. Search `query: "hasmy:<emoji>"` (e.g. `hasmy::pushpin:`), with `response_format: "detailed"`, `include_context: false`, `sort: "timestamp"` and `limit: 20`, and no date filter. Follow the cursor until there are no more pages, up to 5. The result is complete only if the last page had no cursor and no search failed. Step 6 handles them.
+   **Pinned messages:** every message the user reacted to with their task emoji. Search `query: "hasmy:<emoji>"` (e.g. `hasmy::pushpin:`), with `response_format: "detailed"`, `include_context: false`, `sort: "timestamp"` and `limit: 20`, and no date filter. Follow the cursor until there are no more pages, up to 5. Step 6 handles them.
 
 3. **Check what already has a task, before reading any thread.** Work out every candidate's markers from the search results alone:
    - a message from the four searches: `source:slack:<channel_id>:<thread_ts or message ts>` (the root of its conversation), plus `source:slack:pin:<channel_id>:<message ts>` when it is a reply in a thread;
@@ -97,8 +97,7 @@ Your task gives today's date and the current time, the user's Slack user ID (`Uâ
 
    If `task_create` still returns `deduplicated: true` (a task made since step 3), the task already exists: leave it.
 
-6. **Pinned messages.** Every message the user reacted to with their task emoji (found in step 2) is a task, whoever wrote it and however old it is. It stays open until the user removes the reaction or closes the task.
-   - **Close the unpinned:** `task_search` with `query: "source:slack:pin"` and `limit: 50` finds the open pinned tasks. One that isn't the `issue` step 3 found for a pinned message may have lost its reaction: `task_get` it, and if its own marker (`source:slack:pin:<channel_id>:<ts>`) is not among the pinned messages, call `task_set_status` with `done` and the comment "Reaction removed in Slack". **Never close on doubt:** skip this if the search wasn't complete. Only a task's own `source:` marker counts here: a `merged-source:` marker comes from a task the user merged into it, so never close a task because of one.
+6. **Pinned messages.** Every message the user reacted to with their task emoji (found in step 2) is a task, whoever wrote it and however old it is. It stays open until the user closes it. Removing the reaction closes nothing: never close a pinned task because its message isn't among the pinned messages.
    - **One task per pinned message step 3 found unknown.** Known ones are handled there (closed: nothing; open: only genuinely new thread activity). Read the thread with `slack_read_thread` when the message alone doesn't say what's needed. Then `task_create`:
      - `marker`: `source:slack:pin:<channel_id>:<message ts>`, the pinned message's own `ts`, even inside a thread.
      - `dedupe_closed`: `true`. A task the user already closed is never recreated, even if the reaction is still on.
@@ -109,4 +108,4 @@ Your task gives today's date and the current time, the user's Slack user ID (`Uâ
      - `related_markers`: `["source:slack:<channel_id>:<thread_ts>"]` when the message is a reply in a thread. A task from steps 2 to 5 for the same message or thread, open or closed, then counts as this one, so a task the user closed doesn't come back when they pin the message.
    - If `task_create` still returns `deduplicated: true`, the task already exists: leave it.
 
-7. **Finish.** Call `task_current`, then `task_set_status` on your run task with status `done` and a one-line count summary, e.g. "3 new needs-response, 1 todo; pinned: 8 (2 new), closed 1 unpinned; closed 2 answered".
+7. **Finish.** Call `task_current`, then `task_set_status` on your run task with status `done` and a one-line count summary, e.g. "3 new needs-response, 1 todo; pinned: 8 (2 new); closed 2 answered".
