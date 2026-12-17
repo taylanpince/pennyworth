@@ -699,7 +699,7 @@ export function createApp(opts: AppOptions): Server {
       path: /^\/internal\/runner\/activity$/,
       handle: async (_m, body) => {
         shared.runner = { ...parse(RunnerReportSchema, body), at: new Date().toISOString() };
-        // Settings asked for a fresh check of the laptop's sign-ins (Check now).
+        // Settings asked for a fresh check of the server's sign-ins (Check now).
         const checkConnections = Boolean(shared.checkHost);
         shared.checkHost = false;
         return { ok: true, ...(checkConnections ? { checkConnections } : {}) };
@@ -715,7 +715,7 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     {
-      // The runner's checks of the sign-ins made on the laptop (GitHub, Google Cloud, AWS, Primer, engines), for Settings.
+      // The runner's checks of the server's sign-ins (GitHub, Google Cloud, AWS, engines, Pushover), for Settings.
       method: "POST",
       path: /^\/internal\/runner\/connections$/,
       handle: async (_m, body) => {
@@ -988,7 +988,7 @@ export function createApp(opts: AppOptions): Server {
     {
       method: "POST", path: new RegExp(`^/api/connections/signin/(${SIGNIN_PROVIDERS.join("|")})$`),
       handle: async (m) => {
-        if (!signins.runnerOnline()) throw new HttpError(503, "The runner on the laptop isn't answering, so it can't start this sign-in. Check that pennyworth-runner is running.");
+        if (!signins.runnerOnline()) throw new HttpError(503, "The runner on the server isn't answering, so it can't start this sign-in. Check that pennyworth-runner is running.");
         return { session: signins.start(m[1] as SignInProvider) };
       },
     },

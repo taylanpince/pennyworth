@@ -232,6 +232,49 @@ describe("sign-ins from Settings (D-66)", () => {
     assert.match(reports.at(-1).message, /without issuing a token/);
   });
 
+  it("pushover: asks for the user key, then the app token, checks both with Pushover, saves them and sends a test", async () => {
+    const { cfg, reports, spawnImpl } = setup();
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      const body = Object.fromEntries(init.body);
+      calls.push({ url: String(url), body });
+      if (String(url).endsWith("/users/validate.json")) return Response.json(body.user === "u".repeat(30) ? { status: 1 } : { status: 0, errors: ["user key is invalid"] }, { status: body.user === "u".repeat(30) ? 200 : 400 });
+      return Response.json({ status: 1 });
+    };
+    const r = new SignInRunner(cfg, (u) => reports.push(u), { spawnImpl, deps: { fetchImpl } });
+    const id = "2".repeat(24);
+    await r.handle({ session: id, kind: "start", provider: "pushover" });
+    assert.match(reports.at(-1).prompt.label, /user key/);
+    assert.equal(reports.at(-1).prompt.secret, true);
+    await r.handle({ session: id, kind: "input", text: "not a key" });
+    await tick();
+    assert.match(reports.at(-1).message, /doesn't look like a Pushover key/);
+    // A wrong user key: Pushover says so, and it starts over from the user key.
+    await r.handle({ session: id, kind: "input", text: "x".repeat(30) });
+    await tick();
+    assert.match(reports.at(-1).prompt.label, /app token/);
+    // A mistyped token asks for the token again, with the key kept (Linus's review).
+    await r.handle({ session: id, kind: "input", text: "short" });
+    await tick();
+    assert.match(reports.at(-1).prompt.label, /app token/);
+    await r.handle({ session: id, kind: "input", text: "a".repeat(30) });
+    await tick();
+    assert.match(reports.at(-1).message, /user key is invalid\. Start with the user key again/);
+    assert.match(reports.at(-1).prompt.label, /user key/);
+    await r.handle({ session: id, kind: "input", text: "u".repeat(30) });
+    await tick();
+    await r.handle({ session: id, kind: "input", text: "a".repeat(30) });
+    await tick();
+    assert.equal(reports.at(-1).status, "done");
+    assert.deepEqual(JSON.parse(readFileSync(join(cfg.secretsDir, "pushover.json"), "utf8")), { user: "u".repeat(30), token: "a".repeat(30), sound: "siren" });
+    assert.equal(calls.at(-1).url, "https://api.pushover.net/1/messages.json");
+    assert.ok(!JSON.stringify(reports).includes("u".repeat(30)) && !JSON.stringify(reports).includes("a".repeat(30)), "the key and token never go back to the board");
+    // Send test, from Settings.
+    await r.handle({ session: "3".repeat(24), kind: "start", provider: "pushover-test" });
+    await tick();
+    assert.match(reports.at(-1).message, /^Sent\./);
+  });
+
   it("openrouter: asks for the key, checks it with OpenRouter, saves it, and lets a wrong one be retried", async () => {
     const { cfg, reports, spawnImpl } = setup();
     let accepted = false;

@@ -47,6 +47,18 @@ function fakeFetch(seen, { githubStatus = 200, openrouterLabel = "work" } = {}) 
 }
 
 describe("connection checks for Settings", () => {
+  it("checks Pushover's saved keys with Pushover, and says when they stop working (D-108)", async () => {
+    const { cfg, secrets, home } = setup();
+    const pushover = async (status) => (await checkConnections(cfg, { home, exec: async () => "octo", aws: async () => ({}), fetchImpl: async (url, init) => (String(url).includes("pushover") ? Response.json(status === 200 ? { status: 1 } : { status: 0, errors: ["application token is invalid"] }, { status }) : Response.json({})) })).find((c) => c.id === "pushover");
+    assert.equal((await pushover(200)).state, "unset");
+    writeFileSync(join(secrets, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    assert.deepEqual(await pushover(200), { id: "pushover", state: "ok", accounts: [{ label: "alerts with the siren sound", state: "ok" }] });
+    const bad = await pushover(400);
+    assert.equal(bad.state, "expired");
+    assert.match(bad.detail, /application token is invalid/);
+    assert.ok(!JSON.stringify(bad).includes("a".repeat(30)));
+  });
+
   it("checks Claude's configured login rather than an unused setup token", async () => {
     const { cfg, dir, home } = setup();
     cfg.claudeAuth = "login";

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { roleCredentials } from "./aws.mjs";
 import { gcpToken } from "./gcp.mjs";
+import { pushoverCredentials, validatePushover } from "./notify.mjs";
 
 /**
  * The sign-ins that live on the laptop, checked for the board's Settings page: GitHub (Alfred's token
@@ -172,6 +173,18 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
       const data = (await res.json()).data ?? {};
       // OpenRouter's default label is a masked piece of the key itself: never shown.
       return { state: "ok", ...(data.label && !/^sk-/.test(String(data.label)) ? { accounts: [{ label: String(data.label).slice(0, 200), state: "ok" }] } : {}) };
+    }),
+    // The attack monitor's phone alerts (D-108): saved from Settings, checked with Pushover's validate call.
+    add("pushover", async () => {
+      const creds = pushoverCredentials(join(cfg.secretsDir ?? "", "pushover.json"));
+      if (!creds) return { state: "unset", detail: "not set up: phone alerts for the attack monitor" };
+      try {
+        await validatePushover(creds, fetchImpl);
+      } catch (err) {
+        if (/answered 5\d\d/.test(err.message)) throw err;
+        return { state: "expired", detail: err.message.slice(0, 200) };
+      }
+      return { state: "ok", accounts: [{ label: `alerts with the ${creds.sound} sound`, state: "ok" }] };
     }),
   ]);
   return checks;

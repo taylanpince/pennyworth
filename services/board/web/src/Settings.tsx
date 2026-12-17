@@ -3,7 +3,7 @@ import { api } from "./api";
 import { TelegramSignIn } from "./components";
 import { CliTokens } from "./Cli";
 import { ConnectionPanel } from "./Connections";
-import type { Automation, AutomationView, Connection, Connections, ConnectionState, SignInSession } from "./types";
+import type { Automation, AutomationView, Connection, Connections, ConnectionState, MonitorStatus, SignInSession } from "./types";
 import { WhatsAppPanel } from "./WhatsApp";
 
 const STATE_LABEL: Record<ConnectionState, string> = { ok: "Connected", attention: "Needs attention", off: "Not connected", unset: "Not set up", unknown: "Unknown" };
@@ -15,9 +15,9 @@ function ago(iso: string | undefined | null): string {
 }
 
 /**
- * Settings: every connection Pennyworth has (D-36…D-64), with its state and account, and how to
- * connect or reconnect it. Board sign-ins happen right here; sign-ins made on the laptop show the
- * command to run, and the runner's last check.
+ * Settings: what the crew does on its own, the attack monitor, and every connection Pennyworth has
+ * (D-36…D-108), by what it's for, with what needs you first. Board sign-ins happen right here; the
+ * runner makes the server's own (D-66), with the terminal command as a fallback.
  */
 export function SettingsPage({ canConnect }: { canConnect: boolean }) {
   const [data, setData] = useState<Connections>();
@@ -43,12 +43,12 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
   async function checkNow() {
     setChecking(true);
     try {
-      const before = laptopCheckedAt(await api.checkConnections());
+      const before = serverCheckedAt(await api.checkConnections());
       // The runner picks the request up within 30 seconds and checks in about one; wait for its answer.
       for (let i = 0; i < 24 && live.current; i++) {
         await new Promise((r) => setTimeout(r, 5_000));
         const d = await load();
-        if (d && laptopCheckedAt(d) !== before) break;
+        if (d && serverCheckedAt(d) !== before) break;
       }
     } catch (err) {
       setError((err as Error).message);
@@ -58,17 +58,46 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
   }
 
   const list = data?.connections ?? [];
-  const count = (s: ConnectionState) => list.filter((c) => c.state === s).length;
-  const laptopAt = data && laptopCheckedAt(data);
+  const count = (st: ConnectionState) => list.filter((c) => c.state === st).length;
+  const serverAt = data && serverCheckedAt(data);
+  // What's broken first, open; everything else by purpose, one line each.
+  const attention = list.filter((c) => c.state === "attention" || c.state === "off");
+  // A card is in one place: needing you, or with the others of its kind.
+  const settled = (c: Connection) => !attention.includes(c);
+  const card = (c: Connection, open = false) => <ConnectionCard key={c.id} c={c} canConnect={canConnect} bannerHidden={Boolean(data?.hiddenBanners?.[c.id])} onChange={() => void load()} defaultOpen={open} />;
+  const nav = [
+    ...(attention.length ? [{ id: "attention", title: `Needs attention (${attention.length})` }] : []),
+    { id: "automation", title: "Automation" },
+    { id: "monitor", title: "Attack monitor" },
+    ...CONNECTION_SECTIONS.map((x) => ({ id: x.id, title: x.title })),
+    { id: "devices", title: "Devices and CLI" },
+  ];
   return (
     <main className="settings-page" aria-labelledby="settings-title">
       <header className="settings-page-heading">
         <div>
           <h1 id="settings-title">Settings</h1>
-          <p>What the crew does on its own, and your connections: who each is signed in as, whether it works, and how to connect more.</p>
+          {data && (
+            <p className="settings-summary" role="status">
+              <span>
+                <b>{count("ok")}</b> connected
+              </span>
+              {attention.length > 0 && (
+                <span className="warn">
+                  <b>{attention.length}</b> {attention.length === 1 ? "needs" : "need"} you
+                </span>
+              )}
+              {count("unset") > 0 && (
+                <span>
+                  <b>{count("unset")}</b> not set up
+                </span>
+              )}
+              <span>{serverAt ? `server checked ${ago(serverAt)}` : data.runnerSeenAt ? "" : "the runner hasn't reported yet"}</span>
+            </p>
+          )}
         </div>
         <div className="settings-actions">
-          <button className="btn" onClick={() => void checkNow()} disabled={checking || !data}>
+          <button className="btn" onClick={() => void checkNow()} disabled={checking || !data} title="Ask the runner to check the server's sign-ins now (it does every 15 minutes)">
             {checking ? "Checking…" : "Check now"}
           </button>
           <a className="btn" href="#/">
@@ -77,57 +106,133 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
         </div>
       </header>
       {error && <p role="alert">{error}</p>}
-      <AutomationSettings />
-      <CliTokens />
-      {!data && !error && <p role="status">Loading connections…</p>}
-      {data && (
-        <p className="settings-summary" role="status">
-          <span>
-            <b>{count("ok")}</b> connected
-          </span>
-          {count("attention") > 0 && (
-            <span>
-              <b>{count("attention")}</b> {count("attention") === 1 ? "needs" : "need"} attention
-            </span>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {nav.map((n) => (
+            <a key={n.id} href={`#/settings`} className={n.id === "attention" ? "warn" : undefined} onClick={(e) => (e.preventDefault(), document.getElementById(`settings-${n.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }))}>
+              {n.title}
+            </a>
+          ))}
+        </nav>
+        <div className="settings-content">
+          {!data && !error && <p role="status">Loading connections…</p>}
+          {attention.length > 0 && (
+            <section id="settings-attention" className="settings-section attention" aria-labelledby="settings-attention-title">
+              <h2 id="settings-attention-title">Needs attention</h2>
+              <div className="conn-list">{attention.map((c) => card(c, true))}</div>
+            </section>
           )}
-          {count("off") > 0 && (
-            <span>
-              <b>{count("off")}</b> not connected
-            </span>
-          )}
-          {count("unset") > 0 && (
-            <span>
-              <b>{count("unset")}</b> not set up
-            </span>
-          )}
-        </p>
-      )}
-      {data && (
-        <>
-          <h2 className="conn-group">Signed in on the board</h2>
-          <p className="conn-group-note">Connect and reconnect these here, from any of your devices.</p>
-          <div className="conn-list">
-            {list
-              .filter((c) => c.group === "board")
-              .map((c) => (
-                <ConnectionCard key={c.id} c={c} canConnect={canConnect} bannerHidden={Boolean(data.hiddenBanners?.[c.id])} onChange={() => void load()} />
-              ))}
-          </div>
-          <h2 className="conn-group">Signed in on this laptop</h2>
-          <p className="conn-group-note">
-            These sign-ins live in a terminal on the laptop. The runner checks them every 15 minutes
-            {laptopAt ? ` (last ${ago(laptopAt)})` : data.runnerSeenAt ? "" : "; it hasn't reported since the board started"}. Run the command shown to connect, then Check now.
-          </p>
-          <div className="conn-list">
-            {list
-              .filter((c) => c.group === "laptop")
-              .map((c) => (
-                <ConnectionCard key={c.id} c={c} canConnect={canConnect} bannerHidden={Boolean(data.hiddenBanners?.[c.id])} onChange={() => void load()} />
-              ))}
-          </div>
-        </>
-      )}
+          <section id="settings-automation" className="settings-section">
+            <AutomationSettings />
+          </section>
+          <section id="settings-monitor" className="settings-section" aria-labelledby="settings-monitor-title">
+            <h2 id="settings-monitor-title">Attack monitor</h2>
+            <p className="settings-note">Cliff checks Cloudflare, AWS, Google Cloud and Grafana every 30 minutes once it's on under Automation. An attack opens an Urgent task and wakes your phone.</p>
+            <MonitorSettings pushover={list.find((c) => c.id === "pushover" && settled(c))} card={card} />
+          </section>
+          {data &&
+            CONNECTION_SECTIONS.map((x) => {
+              const cards = list.filter((c) => c.section === x.id && settled(c));
+              return cards.length ? (
+                <section key={x.id} id={`settings-${x.id}`} className="settings-section" aria-labelledby={`settings-${x.id}-title`}>
+                  <h2 id={`settings-${x.id}-title`}>{x.title}</h2>
+                  <p className="settings-note">{x.note}</p>
+                  <div className="conn-list">{cards.map((c) => card(c))}</div>
+                </section>
+              ) : null;
+            })}
+          <section id="settings-devices" className="settings-section">
+            <CliTokens />
+          </section>
+        </div>
+      </div>
     </main>
+  );
+}
+
+/** The connections by what they're for. Pushover lives with the attack monitor. */
+const CONNECTION_SECTIONS: { id: Connection["section"]; title: string; note: string }[] = [
+  { id: "infrastructure", title: "Infrastructure", note: "Read-only access to the clouds, for the Engineers and the attack monitor." },
+  { id: "work", title: "Work tools", note: "Code, tickets, CI and data." },
+  { id: "messages", title: "Messages and documents", note: "Where tasks come from, and what Alfred and Ursula read." },
+  { id: "engines", title: "AI engines", note: "The sign-ins the crew runs on." },
+];
+
+/** Pause the phone, see open incidents, and Pushover's card with a test. */
+function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: Connection, open?: boolean) => React.ReactNode }) {
+  const [status, setStatus] = useState<MonitorStatus>();
+  const [busy, setBusy] = useState(false);
+  const [test, setTest] = useState("");
+  const live = useRef(true);
+  const load = useCallback(() => api.monitorStatus().then((s) => live.current && setStatus(s), () => undefined), []);
+  useEffect(() => {
+    live.current = true;
+    void load();
+    return () => void (live.current = false);
+  }, [load]);
+  const paused = status?.pausedUntil && Date.parse(status.pausedUntil) > Date.now();
+  async function pause(hours: number) {
+    setBusy(true);
+    try {
+      await api.pauseAlerts(hours);
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function sendTest() {
+    setTest("Sending…");
+    try {
+      await api.startSignIn("pushover-test");
+      for (let i = 0; i < 20 && live.current; i++) {
+        await new Promise((r) => setTimeout(r, 1_500));
+        if (!live.current) return;
+        const { session } = await api.signIn("pushover-test");
+        if (session && (session.status === "done" || session.status === "failed")) return setTest(session.message ?? (session.status === "done" ? "Sent." : "It didn't go."));
+      }
+      setTest("The runner didn't answer; is it running?");
+    } catch (err) {
+      setTest((err as Error).message);
+    }
+  }
+  return (
+    <div className="monitor-settings">
+      <div className="monitor-row">
+        <span>
+          <b>Phone alerts</b> {paused ? <span className="warn">paused until {new Date(status!.pausedUntil!).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span> : <span className="muted">on</span>}
+        </span>
+        <span className="monitor-actions">
+          {paused ? (
+            <button className="btn" disabled={busy} onClick={() => void pause(0)}>
+              Resume
+            </button>
+          ) : (
+            [1, 4, 12].map((h) => (
+              <button key={h} className="btn" disabled={busy} onClick={() => void pause(h)} title="Checks and tasks go on; only the phone is quiet">
+                Pause {h}h
+              </button>
+            ))
+          )}
+          {pushover?.state === "ok" && (
+            <button className="btn" onClick={() => void sendTest()}>
+              Send test
+            </button>
+          )}
+        </span>
+      </div>
+      {test && <p className="settings-note" role="status">{test}</p>}
+      {status && status.incidents.length > 0 && (
+        <ul className="monitor-incidents">
+          {status.incidents.map((i) => (
+            <li key={i.fingerprint}>
+              <a href={`#/t/${i.identifier}`}>{i.identifier}</a> <span className={i.severity === "critical" ? "warn" : undefined}>{i.severity}</span> · {i.vectors.join(", ")} on <code>{i.target}</code>
+              <span className="muted"> · {i.quietNoted ? `quiet since ${ago(i.lastFindingAt)}` : `last seen ${ago(i.lastFindingAt)}`}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {pushover && <div className="conn-list">{card(pushover, pushover.state !== "ok")}</div>}
+    </div>
   );
 }
 
@@ -142,12 +247,14 @@ async function removeAccount(c: Connection, id: string, label: string, onChange:
   onChange();
 }
 
-const laptopCheckedAt = (d: Connections) => d.connections.find((c) => c.group === "laptop" && c.checkedAt)?.checkedAt;
+const serverCheckedAt = (d: Connections) => d.connections.find((c) => c.group === "server" && c.checkedAt)?.checkedAt;
 
-function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connection; canConnect: boolean; bannerHidden: boolean; onChange: () => void }) {
+function ConnectionCard({ c, canConnect, bannerHidden, onChange, defaultOpen = false }: { c: Connection; canConnect: boolean; bannerHidden: boolean; onChange: () => void; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(false);
+  // One line until opened: the name, its state and who it's signed in as; the rest on demand.
+  const [details, setDetails] = useState(defaultOpen);
   const a = c.action;
-  const verb = c.state === "ok" || c.state === "attention" ? "Reconnect" : "Connect";
+  const verb = c.state === "ok" || c.state === "attention" ? "Reconnect" : c.state === "unset" ? "Set up" : "Connect";
   let side: React.ReactNode = null;
   if (a.kind === "connect") {
     side = canConnect ? (
@@ -175,13 +282,18 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
         <span className={`conn-dot ${c.state}`} aria-hidden="true" />
         <div className="conn-main">
           <div className="conn-title">
-            <h3 id={`conn-${c.id}`}>{c.name}</h3>
+            <h3 id={`conn-${c.id}`}>
+              <button className="conn-toggle" aria-expanded={details} onClick={() => setDetails(!details)}>
+                {c.name}
+              </button>
+            </h3>
             <span className={`conn-state ${c.state}`}>
               {STATE_LABEL[c.state]}
               {c.state !== "ok" && c.since ? ` since ${ago(c.since)}` : ""}
             </span>
+            {!details && c.accounts.length > 0 && <span className="conn-summary">{c.accounts.length === 1 ? c.accounts[0]!.label : `${c.accounts.length} accounts`}</span>}
           </div>
-          {c.accounts.length > 0 && (
+          {details && c.accounts.length > 0 && (
             <ul className="conn-accounts">
               {c.accounts.map((x) => (
                 <li key={x.label} className={x.state === "attention" ? "attention" : undefined}>
@@ -205,7 +317,7 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
               ))}
             </ul>
           )}
-          {bannerHidden && c.state !== "ok" && (
+          {details && bannerHidden && c.state !== "ok" && (
             <p className="conn-note">
               Its banner on the board is hidden until this changes.{" "}
               <button className="link-btn" onClick={() => void api.showBanner(c.id).then(onChange, () => undefined)}>
@@ -213,12 +325,15 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
               </button>
             </p>
           )}
-          {c.detail && c.state !== "ok" && <p className={`conn-detail${c.state === "unset" || c.state === "off" || c.state === "unknown" ? " muted" : ""}`}>{c.detail}</p>}
-          <p className="conn-purpose">
-            {c.purpose} For {c.usedBy}.
-          </p>
+          {details && c.detail && c.state !== "ok" && <p className={`conn-detail${c.state === "unset" || c.state === "off" || c.state === "unknown" ? " muted" : ""}`}>{c.detail}</p>}
+          {details && (
+            <p className="conn-purpose">
+              {c.purpose} For {c.usedBy}.
+            </p>
+          )}
         </div>
-        <div className="conn-side">{side}</div>
+        {/* A working connection's action waits until it's opened: one line each, and no row of buttons on the phone. */}
+        {(c.state !== "ok" || details || open) && <div className="conn-side">{side}</div>}
       </div>
       {open && (
         <div className="conn-body">
@@ -230,7 +345,7 @@ function ConnectionCard({ c, canConnect, bannerHidden, onChange }: { c: Connecti
             (canConnect ? (
               <TelegramSignIn className="conn-telegram" fieldClassName="connection-field" onDone={() => (setOpen(false), onChange())} onCancel={() => setOpen(false)} />
             ) : (
-              <p className="conn-note">Sign in from the board on your laptop.</p>
+              <p className="conn-note">Telegram's sign-in only works on the server's own address: run <code>ssh -N -L 3120:127.0.0.1:3120 taylan@pennyworth</code> on your laptop, then open http://127.0.0.1:3120/#/settings.</p>
             ))}
           {a.kind === "connect" && !canConnect && <PasteSignIn provider={c.id} name={c.name} onDone={() => (setOpen(false), onChange())} />}
           {a.kind === "signin" && <SignInFlow provider={a.provider} name={c.name} command={a.command} note={a.note} onDone={onChange} onClose={() => setOpen(false)} />}
@@ -328,13 +443,13 @@ function Command({ command, note }: { command: string; note?: string }) {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <p className="conn-note">{note ?? "Run it in a terminal in the Pennyworth folder on the laptop."}</p>
+      <p className="conn-note">{note ?? "Or run it in a terminal in the Pennyworth folder on the server (ssh taylan@pennyworth)."}</p>
     </>
   );
 }
 
 /**
- * A sign-in the runner makes on the laptop (D-66): it starts the tool's own login, and this shows
+ * A sign-in the runner makes on the server (D-66): it starts the tool's own login, and this shows
  * what to do: open the link, enter the code there, or paste back what the page shows.
  */
 function SignInFlow({ provider, name, command, note, onDone, onClose }: { provider: string; name: string; command: string; note?: string; onDone: () => void; onClose: () => void }) {

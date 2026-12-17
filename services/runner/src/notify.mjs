@@ -33,6 +33,15 @@ export async function sendAlert(creds, { kind, message, url }, fetchImpl = fetch
   return typeof json.receipt === "string" ? { receipt: json.receipt } : {};
 }
 
+/** Whether Pushover takes this user key with this app token (its cheapest real call): true, or throws why not. */
+export async function validatePushover(creds, fetchImpl = fetch) {
+  const res = await fetchImpl(`${API}/users/validate.json`, { method: "POST", body: new URLSearchParams({ token: creds.token, user: creds.user }), signal: AbortSignal.timeout(15_000) });
+  const json = await res.json().catch(() => ({}));
+  if (res.ok && json.status === 1) return true;
+  const why = Array.isArray(json.errors) ? json.errors.join("; ").slice(0, 200) : `it answered ${res.status}`;
+  throw new Error(res.status >= 500 ? `Pushover answered ${res.status}` : `Pushover didn't accept them: ${why}`);
+}
+
 /** An emergency alert's state: { acknowledgedAt } once acknowledged, { expired } after its hour, else {}. */
 export async function receiptState(creds, receipt, fetchImpl = fetch) {
   if (!/^[A-Za-z0-9]{10,64}$/.test(receipt)) throw new Error("bad receipt");
