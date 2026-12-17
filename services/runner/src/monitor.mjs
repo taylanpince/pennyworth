@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { pushoverCredentials, receiptState, sendAlert } from "./notify.mjs";
 import { awsSection } from "./prompt.mjs";
 
 /**
@@ -35,6 +36,8 @@ export function monitorConfig(m = {}) {
     effort: String(m.effort ?? "medium"),
     // A notable or attack verdict is checked once more, independently, before anyone is woken.
     secondLook: m.second_look === false ? undefined : { engine: m.second_look?.engine === "codex" ? "codex" : "claude", model: m.second_look?.model ? String(m.second_look.model) : undefined },
+    // The board as the user's phone reaches it, for the alert's link to the task.
+    boardUrl: typeof m.board_url === "string" && /^https:\/\/[\w.-]+(:\d+)?\/?$/.test(m.board_url) ? m.board_url.replace(/\/$/, "") : undefined,
   };
 }
 
@@ -168,9 +171,40 @@ export async function runCheck(deps, m = monitorConfig(deps.cfg.monitor)) {
       ...(second.error ? { error: second.error } : {}),
     });
     log("monitor second look", { id, verdict: looked.second?.verdict, status: looked.second?.status });
-    return { ...recorded, second: looked.second };
+    recorded.second = looked.second;
   }
-  return recorded;
+  // The board decides what follows (tasks, updates, alerts); the runner only sends what it says.
+  const settled = await board.post(`/internal/runner/monitor/checks/${id}/settle`, {});
+  await sendAlerts(deps, settled.alerts ?? [], m);
+  return { ...recorded, opened: settled.opened ?? [], updated: settled.updated ?? [] };
+}
+
+/** Send the board's alerts to the phone; an emergency's receipt goes back to the board, to watch for the acknowledgement. */
+export async function sendAlerts(deps, alerts, m = monitorConfig(deps.cfg.monitor)) {
+  if (!alerts.length) return;
+  const creds = pushoverCredentials(join(deps.cfg.secretsDir, "pushover.json"));
+  if (!creds) return void deps.log("monitor alerts not sent: no Pushover credentials (pushover.json)", { alerts: alerts.length });
+  for (const a of alerts) {
+    try {
+      const { receipt } = await sendAlert(creds, { kind: a.kind, message: a.message, url: a.identifier && m.boardUrl ? `${m.boardUrl}/#/t/${a.identifier}` : undefined }, deps.fetchImpl);
+      if (receipt) await deps.board.post(`/internal/runner/monitor/alerts/${a.id}/receipt`, { receipt });
+      deps.log("monitor alert sent", { id: a.id, kind: a.kind, identifier: a.identifier });
+    } catch (err) {
+      deps.log("monitor alert failed", { id: a.id, kind: a.kind, err: String(err.message ?? err).slice(0, 200) });
+    }
+  }
+}
+
+/** Emergency alerts waiting for the user: acknowledged ones are said on their task, expired ones dropped. */
+export async function pollReceipts(deps) {
+  const creds = pushoverCredentials(join(deps.cfg.secretsDir, "pushover.json"));
+  if (!creds) return;
+  const { alerts = [] } = await deps.board.get("/internal/runner/monitor/alerts/pending");
+  for (const a of alerts) {
+    const st = await receiptState(creds, a.receipt, deps.fetchImpl).catch((err) => (deps.log("monitor receipt check failed", { id: a.id, err: String(err.message ?? err).slice(0, 200) }), undefined));
+    if (st?.acknowledgedAt) await deps.board.post(`/internal/runner/monitor/alerts/${a.id}/done`, { acknowledgedAt: st.acknowledgedAt });
+    else if (st?.expired) await deps.board.post(`/internal/runner/monitor/alerts/${a.id}/done`, {});
+  }
 }
 
 /** One run of Cliff in the monitor's own workspace: { status, check, report, error, unavailableModel }. */
