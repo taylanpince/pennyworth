@@ -110,6 +110,9 @@ codex_args:
 # The engines a runner role can run on (D-20, D-60), offered in the board's picker when you assign
 # work. Codex's models come from Paperclip; any other OpenRouter id still works typed in full.
 engines:
+  # Codex's models beyond Paperclip's own list (which stops at gpt-6-astra): the newest first. Needs Codex 0.172 or later.
+  codex:
+    models: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-luna]
   claude:
     models: [claude-opus-5-5, claude-sonnet-5, claude-fable-5-1, claude-haiku-4-5]
   openrouter:
