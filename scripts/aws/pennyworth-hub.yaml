@@ -50,7 +50,7 @@ Resources:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: [sts:AssumeRole, sts:SetSourceIdentity]
+                Action: [sts:AssumeRole, sts:SetSourceIdentity, sts:TagSession]
                 Resource: !Sub arn:${AWS::Partition}:iam::*:role/PennyworthReadOnly
 
   Profile:

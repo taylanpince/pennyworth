@@ -31,7 +31,7 @@ export const ANYWHERE_PROFILE = "pennyworth-anywhere";
  * from it. Only the runner runs this; jobs can reach neither the key file nor the TPM.
  */
 export function anywhereProcess(r) {
-  const args = ["credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region, "--role-session-name", "pennyworth"];
+  const args = ["credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region];
   if (args.some((a) => /[\s"'\\]/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths can't contain spaces or quotes", "refused");
   return ["aws_signing_helper", ...args].join(" ");
 }
@@ -93,7 +93,9 @@ export async function roleCredentials({ aws, account, kind, exec = runAws }) {
     const c = JSON.parse(res.stdout);
     return { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken, expiresAt: Date.parse(c.Expiration) || Date.now() + 3600_000 };
   }
-  const err = res.stderr.trim().split("\n").at(-1)?.slice(0, 300) ?? "";
+  // The CLI ends with "Additional error details" lines: the reason is the line that says what failed.
+  const lines = res.stderr.trim().split("\n");
+  const err = (lines.findLast((l) => /error occurred|Error when retrieving/i.test(l)) ?? lines.at(-1))?.slice(0, 300) ?? "";
   if (anywhere) {
     // The helper's own failures come through the CLI as "Error when retrieving credentials from custom-process".
     if (/custom-process/i.test(err)) {
@@ -104,6 +106,7 @@ export async function roleCredentials({ aws, account, kind, exec = runAws }) {
     }
     if (/AccessDenied|not authorized/i.test(err)) throw new AwsAuthError(`AWS refused ${role} in ${account.name} (${account.id}): is the role deployed there (scripts/aws/pennyworth-reader.yaml)?`, "refused");
   }
+  if (/ENOENT/.test(err)) throw new AwsAuthError("the aws CLI isn't on the runner's PATH (provision-ubuntu.sh installs it)", "unavailable");
   if (/expired|SSO Token|refresh|reauthenticate|sso login|UnauthorizedException/i.test(err)) throw new AwsAuthError("the AWS sign-in ended: run scripts/aws-auth.sh");
   if (/ForbiddenException|No access|not authorized|AccessDenied/i.test(err)) throw new AwsAuthError(`AWS refused ${role} in ${account.name} (${account.id}): is that role assigned in Identity Center?`, "refused");
   if (/Could not connect|EndpointConnectionError|timed out|ENOTFOUND|ETIMEDOUT/i.test(err)) throw new AwsAuthError(`AWS couldn't be reached (${err})`, "unavailable");

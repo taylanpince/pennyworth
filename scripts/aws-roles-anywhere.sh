@@ -113,7 +113,7 @@ if (!aws.accounts.length) { console.error('no accounts under aws.accounts in con
 let bad = 0;
 for (const account of aws.accounts) {
   const r = await roleCredentials({ aws, account, kind: 'read' }).then((c) => 'ok, valid until ' + new Date(c.expiresAt).toLocaleTimeString(), (e) => (bad++, 'FAILED: ' + e.message));
-  console.log('  ' + account.name.padEnd(28) + (account.id + ' ' + account.readRole).padEnd(34) + r);
+  console.log('  ' + account.name.padEnd(34) + (account.id + ' ' + account.readRole).padEnd(32) + r);
 }
 process.exit(bad ? 1 : 0);
 "
