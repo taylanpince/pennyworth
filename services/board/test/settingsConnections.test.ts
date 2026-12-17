@@ -120,12 +120,13 @@ describe("Settings: the connections routes", () => {
       r = await (await call(app, "GET", "/api/automation", headers)).json();
       expect(r).toMatchObject({ automation: { enabled: false }, source: "default" });
       const on = { enabled: true, prWatches: true, crossReview: false, followUps: true, supervisor: true };
-      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: on, source: "config" });
+      // A runner from before the monitor (D-107) doesn't send it: off.
+      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: { ...on, monitor: false }, source: "config" });
       expect(await (await call(app, "GET", "/api/automation", headers)).json()).toMatchObject({ automation: on, source: "config" });
       const off = { ...on, enabled: false };
       expect((await call(app, "POST", "/api/automation", headers, { ...off, extra: 1 })).status).toBe(400);
       expect(await (await call(app, "POST", "/api/automation", headers, off)).json()).toMatchObject({ automation: off, source: "settings" });
-      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: off, source: "settings" });
+      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: { ...off, monitor: false }, source: "settings" });
     } finally {
       app.close();
       internal.close();

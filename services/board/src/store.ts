@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { MemoryStore } from "./memory.js";
 import { StatsStore } from "./stats.js";
+import { MonitorStore } from "./monitor.js";
 import type { Rule } from "./recurrence.js";
 
 /**
@@ -96,6 +97,8 @@ export class Store {
   readonly memory: MemoryStore;
   /** Usage and task facts for the Stats view (D-62), in the same file. */
   readonly stats: StatsStore;
+  /** The attack monitor's checks and knowledge (D-107), in the same file. */
+  readonly monitor: MonitorStore;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
@@ -123,6 +126,7 @@ export class Store {
     if (!this.meta("installed_at")) this.setMeta("installed_at", new Date().toISOString());
     this.memory = new MemoryStore(this.db);
     this.stats = new StatsStore(this.db);
+    this.monitor = new MonitorStore(this.db);
   }
 
   meta(key: string): string | undefined {

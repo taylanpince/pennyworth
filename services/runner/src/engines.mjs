@@ -131,7 +131,8 @@ const PRIVATE_READS = [
 ];
 export function privateReads(cfg) {
   if (cfg.localCad) return [];
-  return PRIVATE_READS.filter((s) => cfg[s.url] && cfg[s.tokenFile] && existsSync(cfg[s.tokenFile])).map((s) => ({
+  // A role limited to some of them (the attack monitor, D-107).
+  return PRIVATE_READS.filter((s) => !cfg.onlyReads || cfg.onlyReads.includes(s.name)).filter((s) => cfg[s.url] && cfg[s.tokenFile] && existsSync(cfg[s.tokenFile])).map((s) => ({
     name: s.name,
     url: cfg[s.url],
     env: s.env,

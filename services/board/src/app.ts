@@ -16,6 +16,7 @@ import { GmailAttachmentSchema, INLINE_TYPES, MAX_FILE_BYTES, MAX_UPLOAD_BODY, U
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { memoryRoutes } from "./memoryapi.js";
 import { statsRoutes } from "./statsapi.js";
+import { monitorRoutes } from "./monitorapi.js";
 import { McpAuthFailed, type AshbyAuth, type BuildkiteAuth, type ClickHouseAuth, type CloudflareAuth, type GleanAuth, type GrafanaAuth, type JiraAuth, type PrimerAuth } from "./mcpauth.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
 import { Paperclip, PaperclipError, type Issue } from "./paperclip.js";
@@ -640,6 +641,8 @@ export function createApp(opts: AppOptions): Server {
   const mem = memoryRoutes({ paperclip: pc, memory: store.memory, log, fail: (status, message) => new HttpError(status, message) });
   // Stats (D-62): the runner's per-job usage, and the Stats view.
   const statsApi = statsRoutes({ paperclip: pc, stats: store.stats, memory: store.memory, timezone: opts.timezone, log });
+  // The attack monitor (D-107): Cliff's checks and knowledge.
+  const monitorApi = monitorRoutes({ monitor: store.monitor, log, fail: (status, message) => new HttpError(status, message) });
 
   // The tasks bridge (Assistant tools) and the runner (recurring runs), with the internal token (D-25).
   const internal: typeof routes = [
@@ -763,6 +766,7 @@ export function createApp(opts: AppOptions): Server {
     ...mem.internal,
     ...(opts.calendar ? calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) }) : []),
     ...statsApi.internal,
+    ...monitorApi.internal,
   ];
 
   const mode = opts.mode ?? "local";
@@ -1383,6 +1387,7 @@ export function createApp(opts: AppOptions): Server {
     },
     ...mem.api,
     ...statsApi.api,
+    ...monitorApi.api,
   ];
 
   // Referenced tasks change rarely; a short cache keeps the brief cheap to render.

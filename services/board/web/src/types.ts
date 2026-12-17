@@ -517,6 +517,8 @@ export interface Automation {
   crossReview: boolean;
   followUps: boolean;
   supervisor: boolean;
+  /** The attack monitor (D-107): off until turned on itself. */
+  monitor: boolean;
 }
 export interface AutomationView {
   automation: Automation;

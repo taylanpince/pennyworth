@@ -14,6 +14,7 @@ import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
 import { ghRefusal, runGh } from "./ghread.mjs";
 import { isMaintainerRole, MAINTAINER_TOOLS, maintainerGhRefusal, maintainerInstructions } from "./maintainer.mjs";
 import { gcpSession } from "./gcp.mjs";
+import { monitorConfig, notesTool, runCheck } from "./monitor.mjs";
 import { awsSession, checkAwsCommand, runAwsWrite, showCommand } from "./aws.mjs";
 import { linkFiles, mentionedFiles, outputs, shareable, shareOutputs, syncFiles } from "./files.mjs";
 import { changesSummary, defaultBranch, detectShells, ensureClone, ensureGuardHooks, git, remoteIsEmpty } from "./git.mjs";
@@ -107,6 +108,13 @@ async function poll() {
       () => log("supervisor pass started"),
       (err) => log("supervisor pass failed to start", { err: String(err.message ?? err).slice(0, 300) }),
     );
+  }
+  // The attack monitor's check (D-107), every monitor.interval_minutes while it's on; one at a time.
+  if (automation("monitor") && boardApi && !monitorRun && Date.now() - Date.parse(state.get("monitor:last") || 0) >= monitorConfig(cfg.monitor).intervalMinutes * 60_000) {
+    state.set("monitor:last", new Date().toISOString());
+    monitorRun = runCheck({ cfg, board: boardApi, runAgent, gcpSession, awsSession, repoHelper, log, logsDir, modelState: monitorModel })
+      .catch((err) => log("monitor check failed", { err: String(err.message ?? err).slice(0, 300) }))
+      .finally(() => (monitorRun = undefined));
   }
   // Merges you asked for (D-46), at most once a minute.
   if (Date.now() - lastMergeCheck >= 60_000) {
@@ -386,12 +394,16 @@ async function closeReviewedTasks() {
  */
 const configAutomation = (() => {
   const a = cfg.automation ?? {};
-  return { enabled: a.enabled === true, prWatches: a.pr_watches !== false, crossReview: a.cross_review !== false, followUps: a.follow_ups !== false, supervisor: a.supervisor !== false };
+  // The attack monitor (D-107) is off even with the rest on, until set true itself.
+  return { enabled: a.enabled === true, prWatches: a.pr_watches !== false, crossReview: a.cross_review !== false, followUps: a.follow_ups !== false, supervisor: a.supervisor !== false, monitor: a.monitor === true };
 })();
 let automationNow = configAutomation;
 let lastAutomationSync = 0;
-/** Whether a part of the automation is on: prWatches, crossReview, followUps or supervisor. */
-const automation = (part) => automationNow.enabled && automationNow[part] !== false;
+/** Whether a part of the automation is on: prWatches, crossReview, followUps, supervisor or monitor (only when set true: a board from before it doesn't say). */
+const automation = (part) => automationNow.enabled && (part === "monitor" ? automationNow.monitor === true : automationNow[part] !== false);
+// The check in flight, and the model this install turned out not to have (D-107).
+let monitorRun;
+const monitorModel = {};
 
 async function syncAutomation() {
   if (!boardApi || Date.now() - lastAutomationSync < 30_000) return;
@@ -2620,6 +2632,11 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   remember: agentRemember,
   propose: agentPropose,
   memory: agentMemory,
+  // Cliff's runs only (D-107): what earlier checks learned.
+  notes: (ctx, args) => {
+    if (!ctx.monitor || !boardApi) throw new Error("only the attack monitor's checks read these notes");
+    return notesTool(boardApi, args);
+  },
   gh: agentGh,
 });
 

@@ -168,7 +168,7 @@ ${lines.join("\n")}
 }
 
 /** AWS for a job whose read roles worked (D-59): the accounts, the read-only boundary, and how changes are made. */
-function awsSection(user, aws) {
+export function awsSection(user, aws) {
   const identity = aws.accounts.every((a) => a.iam) ? "a dedicated read-only IAM user" : aws.accounts.every((a) => a.anywhere) ? "Pennyworth's own read-only role (PennyworthReadOnly)" : `${user} with a read-only role`;
   const accounts = aws.accounts.map((a) => `\`${a.name}\` (${a.id}, ${a.region})`).join(", ");
   const missing = aws.unavailable?.length ? ` Not available this run: ${aws.unavailable.map((u) => `\`${u.name}\` (${u.detail})`).join(", ")}.` : "";
