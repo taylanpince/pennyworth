@@ -32,7 +32,7 @@ Resources:
           - Effect: Allow
             Principal:
               AWS: !Sub arn:${AWS::Partition}:iam::${HubAccountId}:role/PennyworthRolesAnywhere
-            Action: sts:AssumeRole
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
       ManagedPolicyArns:
         # Not ReadOnlyAccess: it also reads S3 objects, DynamoDB items and the like in every bucket and table.
         - !Sub arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess
