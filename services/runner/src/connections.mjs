@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { roleCredentials } from "./aws.mjs";
-import { accessToken } from "./gcp.mjs";
+import { gcpToken } from "./gcp.mjs";
 
 /**
  * The sign-ins that live on the laptop, checked for the board's Settings page: GitHub (Alfred's token
@@ -63,7 +63,7 @@ const firstMatch = (text, ...patterns) => {
 
 const failed = (err) => ({ state: err?.status === 401 || /401|unauthori[sz]ed|invalid_auth|token_revoked|expired/i.test(short(err)) ? "expired" : "error", detail: short(err) });
 
-export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws = roleCredentials, gcp = accessToken, home = homedir() } = {}) {
+export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws = roleCredentials, gcp = (g, fetchImpl) => gcpToken(g, { fetchImpl }), home = homedir() } = {}) {
   const checks = [];
   const add = async (id, fn) => {
     try {
@@ -113,10 +113,11 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
       return { state: "ok", ...(who ? { accounts: [{ label: who, state: "ok" }] } : {}) };
     }),
     add("gcloud", async () => {
-      if (!cfg.gcp?.credentialsFile || !existsSync(cfg.gcp.credentialsFile)) return { state: "missing", detail: "not signed in: run scripts/gcloud-auth.sh" };
+      const federated = cfg.gcp?.auth === "federation";
+      if (!federated && (!cfg.gcp?.credentialsFile || !existsSync(cfg.gcp.credentialsFile))) return { state: "missing", detail: "not signed in: run scripts/gcloud-auth.sh" };
       let token;
       try {
-        token = (await gcp(cfg.gcp.credentialsFile, fetchImpl)).token;
+        token = (await gcp(cfg.gcp, fetchImpl)).token;
       } catch (err) {
         return { state: err.state === "unavailable" ? "error" : err.state === "missing" ? "missing" : "expired", detail: short(err) };
       }
@@ -125,7 +126,8 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
         .then((r) => r.json())
         .catch(() => ({}));
       const projects = (cfg.gcp.projects ?? []).length ? ` · projects: ${cfg.gcp.projects.join(", ")}` : "";
-      return { state: "ok", accounts: [{ label: `${info.email ?? "signed in"}${projects}`.slice(0, 200), state: "ok" }] };
+      const who = federated ? `${cfg.gcp.federation.serviceAccount} (federated from AWS)` : info.email ?? "signed in";
+      return { state: "ok", accounts: [{ label: `${who}${projects}`.slice(0, 200), state: "ok" }] };
     }),
     add("aws", async () => {
       const accounts = (cfg.aws?.accounts ?? []).filter((a) => a.readRole);

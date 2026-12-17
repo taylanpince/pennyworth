@@ -72,7 +72,15 @@ buildkite:
 ashby:
   url: http://127.0.0.1:3131/mcp/read
 gcp:
-  credentials: ~/.config/pennyworth/gcloud/application_default_credentials.json
+  # user (default): scripts/gcloud-auth.sh, the user's own access with the prompt's read-only rule (D-53),
+  # and a 16-hour session. federation (D-105): Pennyworth's read-only service account, through Workload
+  # Identity Federation from the AWS hub role (needs aws.auth roles-anywhere); no sign-in, no expiry.
+  # scripts/gcp-federation.sh sets the Google side up and prints this block.
+  auth: user
+  # federation:
+  #   audience: //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/pennyworth/providers/aws-hub
+  #   service_account: pennyworth-reader@<project>.iam.gserviceaccount.com
+  credentials: ~/.config/pennyworth/gcloud/application_default_credentials.json   # user mode only
   # Projects jobs are told to start with; the first is gcloud's default.
   projects: []
   shell: pulumi                       # the devshell with gcloud, added to every Claude Code and Codex job

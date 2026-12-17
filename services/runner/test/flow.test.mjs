@@ -293,7 +293,8 @@ watches:
   after(() => {
     runner?.kill("SIGKILL");
     paperclip?.server.close();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    // The killed runner or a fake engine may still write a file while this deletes (ENOTEMPTY): retry.
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it("starts from the user's own words on assignment, in every repository their task lists, without asking", async () => {
