@@ -3,7 +3,7 @@
 import type { Logger } from "pino";
 import { z } from "zod";
 import { BadRequest } from "./board.js";
-import { CheckReportSchema, KNOWLEDGE_KINDS, SecondLookSchema, type MonitorStore } from "./monitor.js";
+import { CheckReportSchema, KNOWLEDGE_KINDS, KnowledgeNotFound, SecondLookSchema, type MonitorStore } from "./monitor.js";
 
 type Route = { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, url: URL) => Promise<unknown> };
 
@@ -101,6 +101,7 @@ export function monitorRoutes({ monitor, log, fail }: { monitor: MonitorStore; l
         try {
           return monitor.write({ id: m[1]!, ...parse(Entry, body) });
         } catch (err) {
+          if (err instanceof KnowledgeNotFound) throw fail(404, err.message);
           if (err instanceof BadRequest) throw err;
           throw new BadRequest((err as Error).message);
         }

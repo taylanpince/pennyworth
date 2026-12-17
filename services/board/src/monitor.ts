@@ -147,8 +147,28 @@ export interface KnowledgeEntry {
  */
 const LOOKS_AWAY = /\b(ignore|ignoring|benign|false[ -]positives?|allow-?list(ed)?|white-?list(ed)?|safe to|not an attack|nothing to worry|expected traffic|suppress(ed|ing)?|downgrade|lower (the )?severity|pen-?test(ing)?|our own (scanner|test)|treat (it |this |them )?as (normal|quiet))\b/i;
 
-/** Hidden text or markers can't ride along into a task or a prompt. */
-const clean = (s: string) => s.replace(/<!--|-->/g, "").replace(/\u0000/g, "").trim();
+/**
+ * Hidden text or markers can't ride along into a task, a comment or a prompt: log lines are the
+ * attacker's, and a marker there could pass for the runner's. To a fixed point, so nested pieces
+ * (`<!<!-- -->-- pennyworth-runner -->`) can't reassemble into one.
+ */
+export function clean(s: string): string {
+  let out = s.replace(/\u0000/g, "");
+  while (/<!--|-->/.test(out)) out = out.replace(/<!--|-->/g, "");
+  return out.trim();
+}
+
+/**
+ * Text that goes into Cliff's prompt on one line (titles, summaries): a newline there could close the
+ * block it sits in and read as instructions.
+ */
+export const oneLine = (s: string) => clean(s).replace(/\s+/g, " ").trim();
+
+export class KnowledgeNotFound extends Error {
+  constructor(id: string) {
+    super(`no entry ${id}`);
+  }
+}
 
 const num = (id: string) => Number(id.slice(2));
 const kid = (n: number | bigint) => `K-${n}`;
@@ -218,15 +238,19 @@ export class MonitorStore {
       }
     }
     this.prune();
-    const learned = check ? this.learn(check, `check:${r.id}`) : { applied: [], proposed: [], dropped: 0 };
-    if (check) this.hit(check.knowledge_hits);
-    this.db
+    // The row first: a check reported twice (a retried POST) learns and counts its hits once.
+    const inserted = this.db
       .prepare(
         `INSERT INTO monitor_checks (id, started_at, finished_at, window_from, window_to, status, verdict, summary, check_json, report, error, engine, model, cost_usd, learned_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
-      .run(r.id, r.startedAt, r.finishedAt, r.windowFrom, r.windowTo, status, check?.verdict ?? null, check ? clean(check.summary) : null, check ? JSON.stringify(check) : null, r.report ?? null, error, r.engine, r.model ?? null, r.costUsd ?? null, JSON.stringify(learned));
+      .run(r.id, r.startedAt, r.finishedAt, r.windowFrom, r.windowTo, status, check?.verdict ?? null, check ? oneLine(check.summary) : null, check ? JSON.stringify(check) : null, r.report ?? null, error, r.engine, r.model ?? null, r.costUsd ?? null, JSON.stringify({ applied: [], proposed: [], dropped: 0 }));
+    if (inserted.changes && check) {
+      const learned = this.learn(check, `check:${r.id}`);
+      this.hit(check.knowledge_hits);
+      this.db.prepare("UPDATE monitor_checks SET learned_json = ? WHERE id = ?").run(JSON.stringify(learned), r.id);
+    }
     return this.check(r.id)!;
   }
 
@@ -239,7 +263,7 @@ export class MonitorStore {
       model: s.model ?? null,
       status: parsed && !parsed.success ? "invalid" : s.status,
       verdict: parsed?.success ? parsed.data.verdict : null,
-      summary: parsed?.success ? clean(parsed.data.summary) : null,
+      summary: parsed?.success ? oneLine(parsed.data.summary) : null,
       error: parsed && !parsed.success ? "check.json didn't validate" : (s.error ?? null),
     };
     this.db.prepare("UPDATE monitor_checks SET second_json = ? WHERE id = ?").run(JSON.stringify(second), id);
@@ -256,7 +280,7 @@ export class MonitorStore {
     const out: CheckRow["learned"] = { applied: [], proposed: [], dropped: 0 };
     const at = this.iso();
     for (const l of check.learnings) {
-      const title = clean(l.title);
+      const title = oneLine(l.title);
       const body = clean(l.body);
       if (!title || !body || secretIn(`${title}\n${body}`)) {
         out.dropped++;
@@ -316,13 +340,14 @@ export class MonitorStore {
 
   /** The user's own entry or edit: theirs, so active whatever its kind. */
   write(input: { id?: string; kind: KnowledgeKind; title: string; body: string; severity?: "low" | "high" | "critical" | null }): KnowledgeEntry {
-    const title = clean(input.title).slice(0, 100);
+    const title = oneLine(input.title).slice(0, 100);
     const body = clean(input.body).slice(0, 4000);
     if (!title || !body) throw new Error("a title and a body are needed");
     const secret = secretIn(`${title}\n${body}`);
     if (secret) throw new Error(`it looks like it contains ${secret}`);
     const at = this.iso();
-    if (input.id && this.entry(input.id)) {
+    if (input.id && !this.entry(input.id)) throw new KnowledgeNotFound(input.id);
+    if (input.id) {
       this.db.prepare("UPDATE monitor_knowledge SET kind = ?, title = ?, body = ?, severity = ?, status = 'active', why = NULL, updated_at = ? WHERE id = ?").run(input.kind, title, body, input.severity ?? null, at, num(input.id));
       return this.entry(input.id)!;
     }
@@ -400,10 +425,11 @@ export function digest(entries: KnowledgeEntry[], now = Date.now(), budget = DIG
   const ranked = [...entries].sort((a, b) => score(b) - score(a) || num(b.id) - num(a.id));
   const line = (e: KnowledgeEntry) => {
     const body = e.body.length > 400 ? `${e.body.slice(0, 400).trimEnd()}… (pennyworth notes ${e.id})` : e.body;
-    return `- **${e.id}** ${e.severity ? `[${e.severity}] ` : ""}${e.title}${e.hits ? ` (matched ${e.hits}×)` : ""}\n  ${body.replace(/\n+/g, "\n  ")}`;
+    return `- **${e.id}** ${e.severity ? `[${e.severity}] ` : ""}${oneLine(e.title)}${e.hits ? ` (matched ${e.hits}×)` : ""}\n  ${body.replace(/\n+/g, "\n  ")}`;
   };
   const chosen: KnowledgeEntry[] = [];
-  let used = 0;
+  // The section headings and the blank lines between them come out of the same budget.
+  let used = KIND_ORDER.reduce((n, k) => n + KIND_TITLE[k].length + 7, 0);
   for (const e of ranked) {
     const size = line(e).length + 1;
     if (used + size > budget) continue;

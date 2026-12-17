@@ -110,7 +110,7 @@ async function poll() {
     );
   }
   // The attack monitor's check (D-107), every monitor.interval_minutes while it's on; one at a time.
-  if (automation("monitor") && boardApi && !monitorRun && Date.now() - Date.parse(state.get("monitor:last") || 0) >= monitorConfig(cfg.monitor).intervalMinutes * 60_000) {
+  if (automation("monitor") && boardApi && !monitorRun && Date.now() - (Date.parse(state.get("monitor:last")) || 0) >= monitorConfig(cfg.monitor).intervalMinutes * 60_000) {
     state.set("monitor:last", new Date().toISOString());
     monitorRun = runCheck({ cfg, board: boardApi, runAgent, gcpSession, awsSession, repoHelper, log, logsDir, modelState: monitorModel })
       .catch((err) => log("monitor check failed", { err: String(err.message ?? err).slice(0, 300) }))
