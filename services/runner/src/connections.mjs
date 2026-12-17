@@ -129,7 +129,7 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
     }),
     add("aws", async () => {
       const accounts = (cfg.aws?.accounts ?? []).filter((a) => a.readRole);
-      if (!accounts.length) return { state: "unset", detail: cfg.aws?.sso?.startUrl ? "no accounts listed under aws.accounts in config/runner.yaml" : "set aws.sso_start_url and aws.accounts in config/runner.yaml" };
+      if (!accounts.length) return { state: "unset", detail: cfg.aws?.sso?.startUrl || cfg.aws?.auth !== "sso" ? "no accounts listed under aws.accounts in config/runner.yaml" : "set aws.sso_start_url and aws.accounts in config/runner.yaml" };
       const results = await Promise.all(
         accounts.map((account) =>
           aws({ aws: cfg.aws, account, kind: "read" }).then(

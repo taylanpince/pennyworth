@@ -18,6 +18,11 @@ auth="$(node --input-type=module -e "import { loadConfig } from './services/runn
 if [ "$auth" = iam ]; then
   exec node scripts/aws-iam-auth.mjs
 fi
+if [ "$auth" = roles-anywhere ] && [ "${1:-}" != --sso ]; then
+  echo "aws.auth is roles-anywhere: reads need no sign-in. Checking them (scripts/aws-roles-anywhere.sh check);"
+  echo "run '$0 --sso' to sign in to Identity Center for write roles."
+  exec scripts/aws-roles-anywhere.sh check
+fi
 
 # The profiles come from config/runner.yaml; the sign-in needs only its sso-session.
 home="$(node --input-type=module -e "

@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  PennyworthReadOnly (D-104): what Pennyworth's jobs and its attack monitor read in this account,
+  assumed only from the hub's PennyworthRolesAnywhere role (pennyworth-hub.yaml). Deploy in every
+  account Pennyworth should read, the hub account included. IAM is global: any region will do.
+
+Parameters:
+  HubAccountId:
+    Type: String
+    AllowedPattern: "\\d{12}"
+    Description: The account where pennyworth-hub.yaml is deployed.
+  LogBucketArns:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: >-
+      Optional: buckets holding logs Pennyworth may read objects from (ALB access logs, CloudTrail),
+      as bucket ARNs (arn:aws:s3:::my-alb-logs). Objects in every other bucket stay unreadable.
+
+Conditions:
+  HasLogBuckets: !Not [!Equals [!Join ["", !Ref LogBucketArns], ""]]
+
+Resources:
+  ReadOnlyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: PennyworthReadOnly
+      Description: Pennyworth's reads (configuration, logs, metrics, CloudTrail); no data, no secrets, no changes.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${HubAccountId}:role/PennyworthRolesAnywhere
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Not ReadOnlyAccess: it also reads S3 objects, DynamoDB items and the like in every bucket and table.
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/SecurityAudit
+      Policies:
+        - PolicyName: pennyworth-log-reads
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Logs
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogGroups
+                  - logs:DescribeLogStreams
+                  - logs:DescribeQueries
+                  - logs:FilterLogEvents
+                  - logs:GetLogEvents
+                  - logs:GetLogRecord
+                  - logs:GetQueryResults
+                  - logs:StartQuery
+                  - logs:StopQuery
+                  - cloudtrail:LookupEvents
+                  - cloudwatch:GetMetricData
+                  - cloudwatch:GetMetricStatistics
+                  - cloudwatch:ListMetrics
+                  - wafv2:GetSampledRequests
+                Resource: "*"
+              - !If
+                - HasLogBuckets
+                - Sid: LogBuckets
+                  Effect: Allow
+                  Action: [s3:GetObject, s3:ListBucket]
+                  Resource: !Split
+                    - ","
+                    - !Join [",", [!Join [",", !Ref LogBucketArns], !Join ["", [!Join ["/*,", !Ref LogBucketArns], "/*"]]]]
+                - !Ref AWS::NoValue
+        - PolicyName: pennyworth-never
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Belt and braces over the managed policies: secret values and decryption stay out of reach.
+              - Sid: NoSecrets
+                Effect: Deny
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                  - ssm:GetParameterHistory
+                  - kms:Decrypt
+                  - kms:GenerateDataKey*
+                  - lambda:GetFunction
+                  - ecr:GetAuthorizationToken
+                  - sts:GetSessionToken
+                  - sts:GetFederationToken
+                Resource: "*"
+              - Sid: NoObjectsOutsideLogBuckets
+                Effect: Deny
+                Action: s3:GetObject
+                NotResource: !If
+                  - HasLogBuckets
+                  - !Split [",", !Join ["", [!Join ["/*,", !Ref LogBucketArns], "/*"]]]
+                  - [!Sub "arn:${AWS::Partition}:s3:::pennyworth-no-bucket/*"]
+
+Outputs:
+  RoleArn:
+    Value: !GetAtt ReadOnlyRole.Arn

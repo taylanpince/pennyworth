@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Pennyworth's way into AWS without an access key (D-104): IAM Roles Anywhere trusts Pennyworth's own
+  CA, and a role that does nothing but assume PennyworthReadOnly in each account
+  (pennyworth-reader.yaml). Deploy once, in the hub account, in the region the runner calls
+  (aws.roles_anywhere in config/runner.yaml). See scripts/aws-roles-anywhere.sh.
+
+Parameters:
+  CACertificate:
+    Type: String
+    Description: Pennyworth's CA certificate (PEM), from `scripts/aws-roles-anywhere.sh ca`. The CA's key never comes here.
+  CertificateCommonName:
+    Type: String
+    Default: pennyworth-atlas
+    AllowedPattern: "[A-Za-z0-9.-]+"
+    Description: The CN of the one certificate allowed in, the server's.
+
+Resources:
+  TrustAnchor:
+    Type: AWS::RolesAnywhere::TrustAnchor
+    Properties:
+      Name: pennyworth
+      Enabled: true
+      Source:
+        SourceType: CERTIFICATE_BUNDLE
+        SourceData:
+          X509CertificateData: !Ref CACertificate
+
+  RolesAnywhereRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: PennyworthRolesAnywhere
+      Description: Pennyworth's session from its TPM-held certificate; it can only assume PennyworthReadOnly roles.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: rolesanywhere.amazonaws.com
+            Action: [sts:AssumeRole, sts:TagSession, sts:SetSourceIdentity]
+            Condition:
+              StringEquals:
+                aws:PrincipalTag/x509Subject/CN: !Ref CertificateCommonName
+              ArnEquals:
+                aws:SourceArn: !GetAtt TrustAnchor.TrustAnchorArn
+      Policies:
+        - PolicyName: assume-pennyworth-readonly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub arn:${AWS::Partition}:iam::*:role/PennyworthReadOnly
+
+  Profile:
+    Type: AWS::RolesAnywhere::Profile
+    Properties:
+      Name: pennyworth
+      Enabled: true
+      DurationSeconds: 3600
+      RoleArns: [!GetAtt RolesAnywhereRole.Arn]
+
+Outputs:
+  TrustAnchorArn:
+    Description: aws.roles_anywhere.trust_anchor_arn
+    Value: !GetAtt TrustAnchor.TrustAnchorArn
+  ProfileArn:
+    Description: aws.roles_anywhere.profile_arn
+    Value: !GetAtt Profile.ProfileArn
+  RoleArn:
+    Description: aws.roles_anywhere.role_arn
+    Value: !GetAtt RolesAnywhereRole.Arn
