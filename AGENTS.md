@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-105) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-106) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -306,7 +306,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 ### Grafana
 
 - **One server for every stack:** `mcp.grafana.com` serves any Grafana Cloud stack, picked by the `X-Grafana-URL` header. Its OAuth server is per stack: the 401's `WWW-Authenticate: resource_metadata` points at `/.well-known/oauth-protected-resource/mcp/gurl/<base64 of the stack URL>`, whose authorization endpoint already carries `?grafana_url=…` (append parameters, never replace the query). Dynamic registration takes loopback callbacks; client IDs are stateless JWTs.
-- **Scopes are the boundary:** `grafana:read grafana:query`, never `grafana:write`. Grafana doesn't offer `offline_access`; if a sign-in comes without a refresh token, the board asks to Reconnect when it expires.
+- **Scopes are the boundary:** `grafana:read grafana:query`, never `grafana:write`. Grafana doesn't list `offline_access`, but its token endpoint issues a refresh token anyway, and a new one, good for 30 days, on every refresh (D-106): grafana-mcp refreshes at least daily (`keepAlive`), so the sign-in never lapses while the proxy runs. The hosted server takes OAuth only; a service-account token would mean running the open-source `mcp-grafana` ourselves, which the user decided against (2026-12-17).
 - **Tool names come from the hosted server and change:** grafana-mcp logs the upstream list next to the exposed one on connect. A new read tool needs adding to `READ_TOOLS` by hand; never expose gcx, handlers, investigations or SQL datasources.
 
 ### AWS (D-59, D-104)
