@@ -125,10 +125,16 @@ describe("AWS for Engineer jobs (D-59)", () => {
     };
     let cfg;
     try {
+      // The region defaults to the trust anchor's, for the accounts too.
+      const { region, ...unplaced } = account;
+      assert.equal(configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [unplaced] }).accounts[0].region, "ca-central-1");
+      // A certificate and key kept outside Pennyworth's AWS home are hidden by name, not by their folder.
+      const elsewhere = configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, certificate: "/srv/pw/cert.pem", private_key: "/srv/pw/key.tss2.pem" }, accounts: [account] });
+      for (const p of ["/srv/pw/cert.pem", "/srv/pw/key.tss2.pem", "/dev/tpmrm0", "/dev/tpm0"]) assert.ok(elsewhere.hidden.includes(p), p);
       cfg = configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [account] });
-      assert.equal(cfg.rolesAnywhere.region, "ca-central-1");
+      assert.equal(cfg.rolesAnywhere.region, region);
       assert.equal(cfg.accounts.length, 1, "no sso_start_url needed");
-      for (const p of [cfg.rolesAnywhere.certificate, cfg.rolesAnywhere.privateKey, "/dev/tpmrm0", "/dev/tpm0", cfg.home]) assert.ok(cfg.hidden.includes(p) || cfg.hidden.some((h) => p.startsWith(`${h}/`)), p);
+      assert.ok(cfg.hidden.includes(cfg.home));
       assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, role_arn: "PennyworthRolesAnywhere" }, accounts: [account] }), /role_arn/);
       assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, region: "us-east-1" }, accounts: [account] }), /region/);
       assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [{ ...account, write_role: "AdministratorAccess" }] }), /sso_start_url/);
@@ -144,6 +150,10 @@ describe("AWS for Engineer jobs (D-59)", () => {
     assert.match(text, /\[profile pennyworth-anywhere\]\ncredential_process = aws_signing_helper credential-process --certificate \S+certificate\.pem --private-key \S+key\.tss2\.pem --trust-anchor-arn arn:aws:rolesanywhere:\S+ --profile-arn \S+ --role-arn arn:aws:iam::999999999999:role\/PennyworthRolesAnywhere --region ca-central-1/);
     assert.match(text, /\[profile prod-api\.read\]\nsource_profile = pennyworth-anywhere\nrole_arn = arn:aws:iam::111111111111:role\/PennyworthReadOnly\nrole_session_name = pennyworth\nregion = ca-central-1/);
     assert.doesNotMatch(text, /sso|write/);
+    // credential_process goes through a shell: anything but plain path and ARN characters is refused.
+    for (const bad of ["/tmp/k.pem; curl x", "/tmp/$(id)", "/tmp/a b", "/tmp/`id`", "/tmp/a|b"]) {
+      assert.throws(() => profilesConfig({ ...cfg, rolesAnywhere: { ...cfg.rolesAnywhere, privateKey: bad } }), (e) => e.state === "refused", bad);
+    }
 
     const work = mkdtempSync(join(tmpdir(), "pw-aws-ra-"));
     const aws = { ...cfg, home: join(work, "home"), rolesAnywhere: { ...cfg.rolesAnywhere, certificate: join(work, "cert.pem"), privateKey: join(work, "key.tss2.pem") } };

@@ -71,11 +71,11 @@ export function loadConfig() {
   const awsAuth = cfg.aws?.auth ?? "sso";
   if (!["sso", "iam", "roles-anywhere"].includes(awsAuth)) throw new Error("aws.auth must be sso, iam or roles-anywhere");
   if (awsAuth === "iam" && cfg.aws?.accounts?.some((a) => a.write_role)) throw new Error("AWS IAM authentication is read-only; remove write_role");
-  if (awsAuth !== "sso" && cfg.aws?.accounts?.some((a) => !/^[\w-]+$/.test(a?.name ?? "") || !/^\d{12}$/.test(a?.id ?? "") || !/^[\w+=,.@-]+$/.test(a?.read_role ?? "") || !/^[a-z0-9-]+$/.test(a?.region ?? cfg.aws.region ?? cfg.aws.roles_anywhere?.region ?? ""))) {
-    throw new Error(`AWS ${awsAuth} accounts require name, a quoted 12-digit id, region and read_role`);
-  }
   // Roles Anywhere (D-104): reads with atlas's TPM-held certificate; write roles, if any, still need Identity Center.
   const anywhere = awsAuth === "roles-anywhere" ? rolesAnywhere(cfg.aws, awsHome) : undefined;
+  if (awsAuth !== "sso" && cfg.aws?.accounts?.some((a) => !/^[\w-]+$/.test(a?.name ?? "") || !/^\d{12}$/.test(a?.id ?? "") || !/^[\w+=,.@-]+$/.test(a?.read_role ?? "") || !/^[a-z0-9-]+$/.test(a?.region ?? cfg.aws.region ?? anywhere?.region ?? ""))) {
+    throw new Error(`AWS ${awsAuth} accounts require name, a quoted 12-digit id, region and read_role`);
+  }
   if (anywhere && cfg.aws?.accounts?.some((a) => a.write_role) && !cfg.aws?.sso_start_url) throw new Error("aws write_role needs sso_start_url: Roles Anywhere gives read roles only");
   return {
     ...cfg,

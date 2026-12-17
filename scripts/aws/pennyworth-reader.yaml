@@ -22,6 +22,11 @@ Conditions:
 Resources:
   ReadOnlyRole:
     Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          # aws-external-anthropic is in AWS's own managed policies but not yet in cfn-lint's service list.
+          ignore_checks: [W3037]
     Properties:
       RoleName: PennyworthReadOnly
       Description: Pennyworth's reads (configuration, logs, metrics, CloudTrail); no data, no secrets, no changes.
@@ -78,20 +83,73 @@ Resources:
                 Effect: Deny
                 Action:
                   - secretsmanager:GetSecretValue
+                  - secretsmanager:BatchGetSecretValue
                   - ssm:GetParameter
                   - ssm:GetParameters
                   - ssm:GetParametersByPath
                   - ssm:GetParameterHistory
                   - kms:Decrypt
                   - kms:GenerateDataKey*
-                  - lambda:GetFunction
                   - ecr:GetAuthorizationToken
                   - sts:GetSessionToken
                   - sts:GetFederationToken
+                  - aws-external-anthropic:GetKey
+                  - aws-external-anthropic:CallWithBearerToken
+                  - bedrock-mantle:CallWithBearerToken
                 Resource: "*"
+              # Reads the managed policies grant that return what is often a secret: environment variables,
+              # user data, client secrets, API keys, job arguments, templates. Checked against ViewOnlyAccess
+              # v50 and SecurityAudit v96 (2026-12-17); recheck when AWS bumps either. Investigations lose
+              # those configuration details: CloudWatch, CloudTrail and the resources' own listings remain.
+              - Sid: NoSecretsInConfiguration
+                Effect: Deny
+                Action:
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:ListFunctions
+                  - lambda:ListVersionsByFunction
+                  - ecs:DescribeTaskDefinition
+                  - batch:DescribeJobDefinitions
+                  - codebuild:BatchGetProjects
+                  - apprunner:DescribeService
+                  - elasticbeanstalk:DescribeConfigurationSettings
+                  - ec2:DescribeInstanceAttribute
+                  - ec2:DescribeLaunchTemplateVersions
+                  - ec2:GetLaunchTemplateData
+                  - autoscaling:DescribeLaunchConfigurations
+                  - cognito-idp:DescribeUserPoolClient
+                  - cognito-idp:DescribeIdentityProvider
+                  - appsync:ListApiKeys
+                  - glue:GetJob
+                  - glue:GetJobs
+                  - glue:GetConnection
+                  - glue:GetConnections
+                  - cloudformation:GetTemplate
+                  - datapipeline:GetPipelineDefinition
+                  - sagemaker:DescribeTrainingJob
+                  - sagemaker:DescribeProcessingJob
+                  - sagemaker:DescribeTransformJob
+                  - sagemaker:DescribeModel
+                Resource: "*"
+              # People's data in the Cognito accounts: every user's email and attributes, and synced records.
+              - Sid: NoUserData
+                Effect: Deny
+                Action:
+                  - cognito-idp:ListUsers
+                  - cognito-idp:ListUsersInGroup
+                  - cognito-idp:AdminGetUser
+                  - cognito-sync:ListRecords
+                Resource: "*"
+              # API Gateway's key values (GET /apikeys?includeValues=true); the rest of apigateway:GET stays.
+              - Sid: NoApiKeyValues
+                Effect: Deny
+                Action: apigateway:GET
+                Resource:
+                  - !Sub arn:${AWS::Partition}:apigateway:*::/apikeys
+                  - !Sub arn:${AWS::Partition}:apigateway:*::/apikeys/*
               - Sid: NoObjectsOutsideLogBuckets
                 Effect: Deny
-                Action: s3:GetObject
+                Action: s3:GetObject*
                 NotResource: !If
                   - HasLogBuckets
                   - !Split [",", !Join ["", [!Join ["/*,", !Ref LogBucketArns], "/*"]]]

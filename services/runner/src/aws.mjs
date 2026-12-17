@@ -32,7 +32,8 @@ export const ANYWHERE_PROFILE = "pennyworth-anywhere";
  */
 export function anywhereProcess(r) {
   const args = ["credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region];
-  if (args.some((a) => /[\s"'\\]/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths can't contain spaces or quotes", "refused");
+  // credential_process runs through a shell: plain path and ARN characters only.
+  if (args.some((a) => !/^[\w@%+=:,./-]+$/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths and ARNs may only contain letters, digits and @%+=:,./_-", "refused");
   return ["aws_signing_helper", ...args].join(" ");
 }
 
