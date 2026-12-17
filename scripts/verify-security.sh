@@ -402,6 +402,13 @@ echo "$iam_auth" | grep -q 'kind !== "read" || account.writeRole' \
   && echo "$iam_auth" | grep -q '"get-session-token", "--duration-seconds", "3600"' \
   && grep -q 'cfg.aws?.auth ?? "sso"' services/runner/src/config.mjs \
   && pass "runner: IAM is opt-in, read-only, account-checked, and gives jobs one-hour session credentials" || fail "runner: optional IAM authentication lost a boundary"
+# Roles Anywhere (D-104): the TPM-held certificate mints read roles only, and jobs reach neither the key
+# file, the certificate nor the TPM device (a job that reached both could sign with the key).
+grep -qF 'aws.auth === "roles-anywhere" && kind === "read" ? aws.rolesAnywhere : undefined' services/runner/src/aws.mjs \
+  && grep -qF '...(anywhere ? [anywhere.certificate, anywhere.privateKey, ...TPM_DEVICES] : [])' services/runner/src/config.mjs \
+  && grep -qF 'export const TPM_DEVICES = ["/dev/tpmrm0", "/dev/tpm0"];' services/runner/src/config.mjs \
+  && ! grep -q 'credential_process' services/runner/src/engines.mjs \
+  && pass "runner: Roles Anywhere signs for read roles only, and jobs can't reach the TPM key or device" || fail "runner: Roles Anywhere lost a boundary (D-104)"
 line_of() { echo "$aws_tool" | grep -n "$1" | head -1 | cut -d: -f1; }
 [ -n "$(line_of 'checkAwsCommand(argv)')" ] && [ "$(line_of 'checkAwsCommand(argv)')" -lt "$(line_of 'await allowWrite(ctx, "aws"')" ] && [ "$(line_of 'await allowWrite(ctx, "aws"')" -lt "$(line_of 'await runAwsWrite(')" ] \
   && echo "$aws_tool" | grep -q 'if (!observes(ctx.kind))' \

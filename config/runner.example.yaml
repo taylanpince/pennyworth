@@ -96,6 +96,23 @@ aws:
   # then run scripts/aws-auth.sh to enter its keys into Pennyworth's hidden AWS home.
   # read_role documents the IAM user's policy; it does not assume a role or restrict its permissions.
   # IAM mode does not support write_role. Jobs receive one-hour STS credentials, never the saved keys.
+  #
+  # Roles Anywhere mode (D-104, recommended on a server with a TPM): no access key and no expiring
+  # sign-in. The server's certificate, whose key is inside its TPM, opens the hub role, which assumes
+  # each account's read_role (PennyworthReadOnly from scripts/aws/pennyworth-reader.yaml). Set up with
+  # scripts/aws-roles-anywhere.sh; the three ARNs are the outputs of scripts/aws/pennyworth-hub.yaml.
+  # write_role still goes through Identity Center: keep sso_start_url and sso_region for it, or leave
+  # write_role out for reads only.
+  # auth: roles-anywhere
+  # roles_anywhere:
+  #   trust_anchor_arn: arn:aws:rolesanywhere:ca-central-1:123456789012:trust-anchor/…
+  #   profile_arn: arn:aws:rolesanywhere:ca-central-1:123456789012:profile/…
+  #   role_arn: arn:aws:iam::123456789012:role/PennyworthRolesAnywhere
+  #   # region: the trust anchor's (default)
+  #   # certificate: ~/.config/pennyworth/aws/roles-anywhere/certificate.pem   (default)
+  #   # private_key: ~/.config/pennyworth/aws/roles-anywhere/key.tss2.pem      (default; a TPM-wrapped key)
+  # accounts:
+  #   - { name: prod-api, id: "123456789012", region: ca-central-1, read_role: PennyworthReadOnly }
 
 # Reads plain-language requests (target repo, reference repos, mode, model) with a short Codex call.
 intake:

@@ -23,14 +23,37 @@ export class AwsAuthError extends Error {
 export const SSO_SESSION = "pennyworth";
 const profile = (account, kind) => `${account.name}.${kind}`;
 
+export const ANYWHERE_PROFILE = "pennyworth-anywhere";
+
+/**
+ * The hub session from atlas's certificate (D-104): aws_signing_helper signs with the key inside the
+ * TPM and calls Roles Anywhere's CreateSession. Every account's read profile assumes its read role
+ * from it. Only the runner runs this; jobs can reach neither the key file nor the TPM.
+ */
+export function anywhereProcess(r) {
+  const args = ["credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region];
+  // credential_process runs through a shell: plain path and ARN characters only.
+  if (args.some((a) => !/^[\w@%+=:,./-]+$/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths and ARNs may only contain letters, digits and @%+=:,./_-", "refused");
+  return ["aws_signing_helper", ...args].join(" ");
+}
+
 /** Pennyworth's ~/.aws/config: its SSO session, and a read and a write profile per account. */
 export function profilesConfig(aws) {
   if (aws.auth === "iam") return aws.accounts.map((a) => configBlock(`[profile ${profile(a, "read")}]`, a).join("\n")).join("\n");
-  const lines = ["# Written by Pennyworth's runner from config/runner.yaml (aws:); edits here are replaced.", `[sso-session ${SSO_SESSION}]`, `sso_start_url = ${aws.sso.startUrl}`, `sso_region = ${aws.sso.region}`, "sso_registration_scopes = sso:account:access", ""];
+  const lines = ["# Written by Pennyworth's runner from config/runner.yaml (aws:); edits here are replaced."];
+  if (aws.sso.startUrl) lines.push(`[sso-session ${SSO_SESSION}]`, `sso_start_url = ${aws.sso.startUrl}`, `sso_region = ${aws.sso.region}`, "sso_registration_scopes = sso:account:access", "");
+  const anywhere = aws.auth === "roles-anywhere" ? aws.rolesAnywhere : undefined;
+  if (anywhere) lines.push(`[profile ${ANYWHERE_PROFILE}]`, `credential_process = ${anywhereProcess(anywhere)}`, `region = ${anywhere.region}`, "");
   for (const a of aws.accounts) {
     for (const kind of ["read", "write"]) {
       const role = kind === "read" ? a.readRole : a.writeRole;
-      if (role) lines.push(`[profile ${profile(a, kind)}]`, `sso_session = ${SSO_SESSION}`, `sso_account_id = ${a.id}`, `sso_role_name = ${role}`, `region = ${a.region}`, "");
+      if (!role) continue;
+      if (anywhere && kind === "read") {
+        const partition = anywhere.roleArn.split(":")[1];
+        lines.push(`[profile ${profile(a, kind)}]`, `source_profile = ${ANYWHERE_PROFILE}`, `role_arn = arn:${partition}:iam::${a.id}:role/${role}`, "role_session_name = pennyworth", `region = ${a.region}`, "");
+      } else if (aws.sso.startUrl) {
+        lines.push(`[profile ${profile(a, kind)}]`, `sso_session = ${SSO_SESSION}`, `sso_account_id = ${a.id}`, `sso_role_name = ${role}`, `region = ${a.region}`, "");
+      }
     }
   }
   return lines.join("\n");
@@ -60,7 +83,10 @@ export async function roleCredentials({ aws, account, kind, exec = runAws }) {
   if (aws.auth === "iam") return iamCredentials({ aws, account, kind, exec });
   const role = kind === "read" ? account.readRole : account.writeRole;
   if (!role) throw new AwsAuthError(`${account.name} has no ${kind} role set in config/runner.yaml`, "refused");
-  if (!signedIn(aws.home)) throw new AwsAuthError("AWS isn't signed in for Pennyworth (run scripts/aws-auth.sh)", "missing");
+  const anywhere = aws.auth === "roles-anywhere" && kind === "read" ? aws.rolesAnywhere : undefined;
+  if (anywhere) {
+    if (!existsSync(anywhere.certificate) || !existsSync(anywhere.privateKey)) throw new AwsAuthError("atlas has no Roles Anywhere certificate yet (run scripts/aws-roles-anywhere.sh)", "missing");
+  } else if (!signedIn(aws.home)) throw new AwsAuthError("AWS isn't signed in for Pennyworth (run scripts/aws-auth.sh)", "missing");
   writeProfiles(aws);
   const env = { PATH: process.env.PATH, HOME: aws.home, AWS_CONFIG_FILE: join(aws.home, ".aws/config"), AWS_SHARED_CREDENTIALS_FILE: "/dev/null", AWS_EC2_METADATA_DISABLED: "true" };
   const res = await exec(["aws", "configure", "export-credentials", "--profile", profile(account, kind), "--format", "process"], { env, timeout: 30_000 });
@@ -68,7 +94,20 @@ export async function roleCredentials({ aws, account, kind, exec = runAws }) {
     const c = JSON.parse(res.stdout);
     return { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken, expiresAt: Date.parse(c.Expiration) || Date.now() + 3600_000 };
   }
-  const err = res.stderr.trim().split("\n").at(-1)?.slice(0, 300) ?? "";
+  // The CLI ends with "Additional error details" lines: the reason is the line that says what failed.
+  const lines = res.stderr.trim().split("\n");
+  const err = (lines.findLast((l) => /error occurred|Error when retrieving/i.test(l)) ?? lines.at(-1))?.slice(0, 300) ?? "";
+  if (anywhere) {
+    // The helper's own failures come through the CLI as "Error when retrieving credentials from custom-process".
+    if (/custom-process/i.test(err)) {
+      if (/tpm|permission denied/i.test(err)) throw new AwsAuthError("the runner can't use atlas's TPM (provision-ubuntu.sh gives it access)", "unavailable");
+      if (/expired|untrusted|revoked|AccessDenied|not trusted|certificate/i.test(err)) throw new AwsAuthError("Roles Anywhere refused atlas's certificate (expired, revoked or not trusted): run scripts/aws-roles-anywhere.sh", "expired");
+      if (/connect|timed out|ENOTFOUND|no such host|dial tcp/i.test(err)) throw new AwsAuthError(`AWS couldn't be reached (${err})`, "unavailable");
+      throw new AwsAuthError(`Roles Anywhere refused the session (${err})`, "refused");
+    }
+    if (/AccessDenied|not authorized/i.test(err)) throw new AwsAuthError(`AWS refused ${role} in ${account.name} (${account.id}): is the role deployed there (scripts/aws/pennyworth-reader.yaml)?`, "refused");
+  }
+  if (/ENOENT/.test(err)) throw new AwsAuthError("the aws CLI isn't on the runner's PATH (provision-ubuntu.sh installs it)", "unavailable");
   if (/expired|SSO Token|refresh|reauthenticate|sso login|UnauthorizedException/i.test(err)) throw new AwsAuthError("the AWS sign-in ended: run scripts/aws-auth.sh");
   if (/ForbiddenException|No access|not authorized|AccessDenied/i.test(err)) throw new AwsAuthError(`AWS refused ${role} in ${account.name} (${account.id}): is that role assigned in Identity Center?`, "refused");
   if (/Could not connect|EndpointConnectionError|timed out|ENOTFOUND|ETIMEDOUT/i.test(err)) throw new AwsAuthError(`AWS couldn't be reached (${err})`, "unavailable");
@@ -148,7 +187,7 @@ export async function awsSession({ aws, dir, log = () => {}, exec = runAws, refr
   return {
     state,
     detail: ok.length ? undefined : failed[0]?.err.message,
-    accounts: ok.map((r) => ({ name: r.a.name, id: r.a.id, region: r.a.region, writable: Boolean(r.a.writeRole), ...(aws.auth === "iam" ? { iam: true } : {}) })),
+    accounts: ok.map((r) => ({ name: r.a.name, id: r.a.id, region: r.a.region, writable: Boolean(r.a.writeRole), ...(aws.auth === "iam" ? { iam: true } : aws.auth === "roles-anywhere" ? { anywhere: true } : {}) })),
     unavailable: ok.length ? failed.map((r) => ({ name: r.a.name, detail: r.err.message })) : [],
     writeRoles: [...new Set(ok.filter((r) => r.a.writeRole).map((r) => r.a.writeRole))],
     env: ok.length ? { AWS_CONFIG_FILE: config, AWS_SHARED_CREDENTIALS_FILE: credentials, AWS_EC2_METADATA_DISABLED: "true", AWS_PAGER: "" } : {},
