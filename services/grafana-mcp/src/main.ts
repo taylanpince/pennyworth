@@ -179,5 +179,14 @@ const http = createServer(async (req, res) => {
   }
 });
 
+// Refresh at least daily, whether or not anyone queried: each refresh extends the sign-in by 30 days.
+const keepAlive = () =>
+  void tokens.keepAlive().then(
+    (did) => did && log.info("refreshed the Grafana sign-in to keep it alive"),
+    (err) => log.warn({ err: String(err).slice(0, 300) }, "keeping the Grafana sign-in alive failed"),
+  );
+setTimeout(keepAlive, 60_000).unref();
+setInterval(keepAlive, 3_600_000).unref();
+
 http.listen(port, "0.0.0.0", () => log.info({ port, allowlist: [...allowlist], board_sign_in: Boolean(authToken) }, "grafana-mcp listening"));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.close(() => process.exit(0)));

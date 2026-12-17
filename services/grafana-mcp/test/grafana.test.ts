@@ -58,6 +58,24 @@ describe("token handling", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it("refreshes once a day even when nobody queries, so the 30-day refresh token keeps moving", async () => {
+    const file = join(tmp(), "token.json");
+    const now = Date.now();
+    writeFileSync(file, JSON.stringify({ access_token: "a", refresh_token: "r1", expires_at: now + 3_600_000, client_id: "c", token_endpoint: "https://mcp.example/mcp/oauth/token" }));
+    let n = 0;
+    const fakeFetch = (async () => new Response(JSON.stringify({ access_token: `a${++n}`, refresh_token: `r${n + 1}`, expires_in: 3600 }))) as unknown as typeof fetch;
+    const store = new TokenStore(file, fakeFetch);
+    // A pair from before refreshed_at existed: refresh now.
+    expect(await store.keepAlive()).toBe(true);
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved).toMatchObject({ access_token: "a1", refresh_token: "r2" });
+    expect(saved.refreshed_at).toBeGreaterThanOrEqual(now);
+    expect(await store.keepAlive()).toBe(false);
+    expect(await store.keepAlive(24 * 3_600_000, saved.refreshed_at + 25 * 3_600_000)).toBe(true);
+    expect(n).toBe(2);
+    expect(await new TokenStore(join(tmp(), "none.json"), fakeFetch).keepAlive()).toBe(false);
+  });
+
   it("reports missing, then expired when Grafana refuses the refresh, but not on a 5xx", async () => {
     const file = join(tmp(), "token.json");
     let status = 400;
