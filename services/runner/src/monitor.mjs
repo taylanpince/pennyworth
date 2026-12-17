@@ -51,10 +51,10 @@ export function checkWindow(lastWindowTo, now = Date.now(), intervalMinutes = 30
 
 export const newCheckId = (now = Date.now()) => `chk-${new Date(now).toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
 
-/** Codex's words for a model this account or client can't use. */
 /** Earlier checks' words in the prompt stay on one line each: a newline could close a data block. */
 const oneLine = (s) => String(s ?? "").replace(/<!--|-->/g, "").replace(/\s+/g, " ").trim();
 
+/** Codex's words for a model this account or client can't use. */
 export const modelUnavailable = (log) => /model_not_found|model_not_in_accessible_catalog|is not supported when using Codex/i.test(log);
 
 /**
@@ -174,7 +174,18 @@ export async function runCheck(deps, m = monitorConfig(deps.cfg.monitor)) {
     recorded.second = looked.second;
   }
   // The board decides what follows (tasks, updates, alerts); the runner only sends what it says.
-  const settled = await board.post(`/internal/runner/monitor/checks/${id}/settle`, {});
+  // A settle the board couldn't finish (Paperclip down) goes again: the board's is at-least-once.
+  let settled;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      settled = await board.post(`/internal/runner/monitor/checks/${id}/settle`, {});
+      break;
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      log("monitor settle failed; trying again", { id, attempt, err: String(err.message ?? err).slice(0, 200) });
+      await new Promise((r) => setTimeout(r, (deps.retryMs ?? 20_000) * attempt));
+    }
+  }
   await sendAlerts(deps, settled.alerts ?? [], m);
   return { ...recorded, opened: settled.opened ?? [], updated: settled.updated ?? [] };
 }
@@ -187,7 +198,8 @@ export async function sendAlerts(deps, alerts, m = monitorConfig(deps.cfg.monito
   for (const a of alerts) {
     try {
       const { receipt } = await sendAlert(creds, { kind: a.kind, message: a.message, url: a.identifier && m.boardUrl ? `${m.boardUrl}/#/t/${a.identifier}` : undefined }, deps.fetchImpl);
-      if (receipt) await deps.board.post(`/internal/runner/monitor/alerts/${a.id}/receipt`, { receipt });
+      // The board holds it back from a repeated settle once it knows it went.
+      await deps.board.post(`/internal/runner/monitor/alerts/${a.id}/${receipt ? "receipt" : "sent"}`, receipt ? { receipt } : {});
       deps.log("monitor alert sent", { id: a.id, kind: a.kind, identifier: a.identifier });
     } catch (err) {
       deps.log("monitor alert failed", { id: a.id, kind: a.kind, err: String(err.message ?? err).slice(0, 200) });

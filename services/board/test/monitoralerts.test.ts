@@ -183,13 +183,31 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect((await h.run(undefined, { status: "failed" })).alerts.map((a) => a.message)).toEqual(["Attack monitor: the last 2 checks failed (failed). It isn't watching."]);
   });
 
-  it("settles a check once", async () => {
+  it("settles a check once, but hands back alerts the runner hasn't confirmed sending", async () => {
     const h = harness();
     const { monitor } = h;
-    await h.run(check("attack", [finding()]));
+    const first = await h.run(check("attack", [finding()]));
     const id = monitor.checks(1)[0]!.id;
-    const again = await settle({ pc: fakePc().pc, store: h.store, monitor, log: pino({ level: "silent" }), timezone: "UTC" }, id);
-    expect(again).toEqual({ alerts: [], opened: [], updated: [] });
+    const again = () => settle({ pc: fakePc().pc, store: h.store, monitor, log: pino({ level: "silent" }), timezone: "UTC" }, id);
+    expect(await again()).toEqual({ alerts: first.alerts, opened: [], updated: [] });
+    monitor.setReceipt(first.alerts[0]!.id, "r".repeat(30));
+    expect(await again()).toEqual({ alerts: [], opened: [], updated: [] });
+    expect(monitor.markSent(999)).toBe(false);
+  });
+
+  it("doesn't lose the alarm when settling fails halfway (Linus's review)", async () => {
+    const h = harness();
+    const { monitor, store } = h;
+    const { pc } = fakePc();
+    let failures = 1;
+    const flaky = { ...pc, me: async () => { if (failures-- > 0) throw new Error("Paperclip is down"); return "user-1"; } } as unknown as Paperclip;
+    const id = "chk-flaky-01";
+    monitor.recordCheck({ id, startedAt: new Date(T0).toISOString(), finishedAt: new Date(T0).toISOString(), windowFrom: new Date(T0 - 60_000).toISOString(), windowTo: new Date(T0).toISOString(), status: "done", engine: "codex", check: check("attack", [finding()]) });
+    const deps = { pc: flaky, store, monitor, log: pino({ level: "silent" }), timezone: "UTC", now: () => T0 };
+    await expect(settle(deps, id)).rejects.toThrow(/down/);
+    const r = await settle(deps, id);
+    expect(r.opened).toHaveLength(1);
+    expect(r.alerts.map((a) => a.kind)).toEqual(["emergency"]);
   });
 
   it("plans without side effects", () => {

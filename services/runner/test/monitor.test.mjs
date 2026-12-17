@@ -26,7 +26,7 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
       posts.push({ path, body });
       if (path.endsWith("/second")) return { id: "x", second: { verdict: body.check?.verdict ?? null, status: body.status } };
       if (path.endsWith("/settle")) return { alerts, opened: alerts.map((a) => a.identifier).filter(Boolean), updated: [] };
-      if (path.endsWith("/receipt")) return { ok: true };
+      if (path.endsWith("/receipt") || path.endsWith("/sent")) return { ok: true };
       return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: body.check?.verdict ?? null, learned: { applied: [], proposed: [], dropped: 0 } };
     },
   };
@@ -182,6 +182,23 @@ describe("the attack monitor's check (D-107)", () => {
     assert.equal(sent[0].url, "https://api.pushover.net/1/messages.json");
     assert.deepEqual(sent[0].body, { token: "a".repeat(30), user: "u".repeat(30), title: "Pennyworth", message: "ATTACK: OTP brute force · PEN-9", url: "https://pennyworth.example.ts.net/#/t/PEN-9", url_title: "Open the task", priority: "2", retry: "60", expire: "3600", sound: "siren" });
     assert.deepEqual(posts.at(-1), { path: "/internal/runner/monitor/alerts/7/receipt", body: { receipt: "r".repeat(30) } });
+  });
+
+  it("tells the board a normal alert went, and tries a failed settle again", async () => {
+    const { deps, posts, dir } = harness({ alerts: [{ id: 5, kind: "normal", message: "blind on aws" }] });
+    deps.cfg.secretsDir = dir;
+    deps.retryMs = 1;
+    writeFileSync(join(dir, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    deps.fetchImpl = async () => Response.json({ status: 1 });
+    const post = deps.board.post;
+    let failures = 1;
+    deps.board.post = async (path, body) => {
+      if (path.endsWith("/settle") && failures-- > 0) throw new Error("board POST settle → 500");
+      return post(path, body);
+    };
+    await runCheck(deps);
+    assert.equal(posts.filter((p) => p.path.endsWith("/settle")).length, 1);
+    assert.deepEqual(posts.at(-1), { path: "/internal/runner/monitor/alerts/5/sent", body: {} });
   });
 
   it("sends nothing, and says so, without Pushover credentials", async () => {
