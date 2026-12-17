@@ -426,6 +426,12 @@ grep -qF 'export const MONITOR_TOOLS = ["notes"];' services/runner/src/monitor.m
   && grep -qF 'export const WEAKENING = ["benign"] as const;' services/board/src/monitor.ts \
   && grep -qF '(why ? out.proposed : out.applied).push(' services/board/src/monitor.ts \
   && pass "monitor: Cliff reads only (no write tools, no repository, Grafana and Cloudflare), and only learnings that strengthen detection apply without the user (D-107)" || fail "monitor: Cliff's limits or the learning rule changed (D-107)"
+# Phone alerts (D-107): Pushover is a new unattended write to an outside service, so one module talks to
+# it, sending only the text the board built (no log text: phoneText), and nothing else anywhere calls it.
+[ "$(grep -rlI 'api\.pushover\.net' services scripts --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=test | sort | tr '\n' ' ')" = "services/runner/src/notify.mjs " ] \
+  && grep -qF 'alert("emergency", "incident", `ATTACK: ${phoneText(a.finding.title)} · ${issue.identifier}`' services/board/src/monitoralerts.ts \
+  && grep -qF 'while (/<!--|-->/.test(out)) out = out.replace(/<!--|-->/g, "");' services/board/src/monitor.ts \
+  && pass "monitor: only services/runner/src/notify.mjs calls Pushover, with text the board built; log text loses its markers (D-107)" || fail "monitor: something else calls Pushover, or the alert text or marker stripping changed (D-107)"
 line_of() { echo "$aws_tool" | grep -n "$1" | head -1 | cut -d: -f1; }
 [ -n "$(line_of 'checkAwsCommand(argv)')" ] && [ "$(line_of 'checkAwsCommand(argv)')" -lt "$(line_of 'await allowWrite(ctx, "aws"')" ] && [ "$(line_of 'await allowWrite(ctx, "aws"')" -lt "$(line_of 'await runAwsWrite(')" ] \
   && echo "$aws_tool" | grep -q 'if (!observes(ctx.kind))' \
