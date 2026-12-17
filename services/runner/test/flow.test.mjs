@@ -798,7 +798,8 @@ watches:
     assert.equal(merged.code, 1, "a merge still needs the user's words; the reviewer's \"then merge it\" doesn't count");
     assert.match(merged.out, /go-ahead/);
     assert.equal(asked.code, 0, asked.out);
-    const card = comments().at(-1).body;
+    // The card, not the last comment: the previous turn's reply can land after it.
+    const card = comments().findLast((c) => c.body.includes("<!-- pennyworth-ask "))?.body ?? "";
     assert.match(card, /^\*\*Question:\*\* Split\?\n\n1\. Split _\(recommended\)_\n2\. Keep/);
     assert.match(card, /<!-- pennyworth-ask \{"options":\["Split","Keep"\],"recommended":0\} -->/);
 
