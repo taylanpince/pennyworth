@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-106) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-107) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -319,6 +319,12 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **The run is under bwrap with an empty home** (only the workspace bound back in) and an empty `/tmp`: `s3 cp`, `file://` and `fileb://` reach the workspace and nothing of the user's. bwrap comes from the engine devshell, like every job's.
 - **Pennyworth's sign-in has its own HOME** (`$PENNYWORTH_SECRETS_DIR/aws`): the CLI keeps SSO tokens under `~/.aws/sso/cache` with no setting to move them. `scripts/aws-auth.sh` sets `BROWSER` so the sign-in still opens in the user's own browser profile. `~/.aws` (the user's own admin sign-in) and that home are hidden from every job with bwrap, like the gcloud sign-ins.
 - **Claude Code and Codex only,** never OpenRouter (`observes`), and `agentAws` refuses on other engines too.
+
+### The attack monitor (D-107)
+
+- **Cliff reads attacker-written text, so he has no way to act.** His check (`services/runner/src/monitor.mjs`) gets Grafana and Cloudflare of the private reads, read-only AWS and Google Cloud, no repository, and `pennyworth notes` alone. Never give the monitor a write tool, Slack, Primer or the tasks bridge, and never let its text decide anything: the board validates `check.json` and code decides what follows.
+- **Learning is asymmetric, in `services/board/src/monitor.ts`, not the prompt.** What strengthens detection applies at once (capped); `benign`, replacements and anything that reads as looking away wait for the user. Don't move a kind into `STRENGTHENING` that can make Cliff ignore something, and keep `LOOKS_AWAY` when you change the rule.
+- **The monitor is off unless set true** (`automation.monitor`, or Settings), even with the rest of the automation on: `automation("monitor")` needs an explicit true, so a board from before it can't start it.
 
 ### ClickHouse
 

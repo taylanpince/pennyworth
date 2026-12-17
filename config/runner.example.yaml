@@ -200,6 +200,19 @@ automation:
   cross_review: true       # Linus reviews the crew's PRs on another model
   follow_ups: true         # pennyworth later, and the task's Slack thread and Primer document
   supervisor: true         # Margaret reviews the whole board every two hours and assigns the crew (D-76)
+  monitor: false           # Cliff's attack monitor (D-107): off until set true, even with the rest on
+
+# The attack monitor (D-107): Cliff reads Cloudflare, Grafana, AWS and Google Cloud for attacks, a fresh
+# read-only session every interval, and learns from each check (the board keeps what it learned; only
+# what strengthens detection applies without you). Needs automation.monitor (or Settings → Automation).
+monitor:
+  interval_minutes: 30
+  deadline_minutes: 20
+  engine: codex
+  model: gpt-6.3-astra
+  fallback_model: gpt-6-astra    # when this install's Codex can't use the model
+  effort: medium
+  second_look: { engine: claude }  # a notable or attack verdict is checked again before anyone is woken; false to skip
 
 # The crew's own PRs (docs/design/automation.md): new reviews and failed checks start the author's next
 # turn without you. Read-only GraphQL with your gh login; the turn's writes are checked as always, and

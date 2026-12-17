@@ -482,6 +482,7 @@ const AUTOMATION_PARTS: { key: Exclude<keyof Automation, "enabled">; name: strin
   { key: "crossReview", name: "Cross-model review", what: "Linus reviews each of the crew's PRs on a model from another family; blocking findings go back to the author." },
   { key: "followUps", name: "Follow-ups, Slack and Primer", what: "Agents come back when they said they would, and when the task's Slack thread or Primer document gets new replies." },
   { key: "supervisor", name: "Supervisor", what: "Margaret reviews the whole board every two hours and puts the crew on what's likely to come to something. On tasks from other people's words, PRs and Primer documents wait for you." },
+  { key: "monitor", name: "Attack monitor", what: "Cliff reads Cloudflare, AWS, Google Cloud and Grafana every 30 minutes for attacks, and learns from each check. Off until you turn it on here." },
 ];
 
 /** The automation switch: off unless turned on; what the user sets here wins over the runner's config. */

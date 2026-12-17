@@ -22,6 +22,13 @@ export class Board {
     return text ? JSON.parse(text) : {};
   }
 
+  async get(path) {
+    const res = await fetch(`${this.url}${path}`, { headers: { authorization: `Bearer ${this.token}`, accept: "application/json" }, signal: AbortSignal.timeout(60_000) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`board GET ${path} → ${res.status}: ${text.slice(0, 200)}`);
+    return text ? JSON.parse(text) : {};
+  }
+
   async claim() {
     return (await this.post("/internal/recurring/claim")).runs ?? [];
   }

@@ -1199,7 +1199,7 @@ watches:
 
   it("does nothing on its own once Settings turn automation off, and carries on when it's back on", async () => {
     const state = new State(join(dir, "state"));
-    assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true }, "the runner sends its config");
+    assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true, monitor: false }, "the runner sends its config, the monitor off unless set");
     paperclip.automation = { enabled: false, prWatches: true, crossReview: true, followUps: true, supervisor: true };
     await waitFor("the runner to read the switch", () => output.includes('"msg":"automation","enabled":false'), 45_000);
     const ada = paperclip.issues.get("fu-ada");

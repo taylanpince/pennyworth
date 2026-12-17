@@ -415,6 +415,17 @@ grep -qF 'lifetime: "3600s"' services/runner/src/gcp.mjs \
   && grep -qF 'if (!anywhere) throw new Error("gcp.auth federation needs aws.auth roles-anywhere' services/runner/src/config.mjs \
   && ! grep -qE 'federatedToken|callerIdentityToken|aws_signing_helper' services/runner/src/engines.mjs services/runner/src/prompt.mjs \
   && pass "runner: Google Cloud federation hands jobs a one-hour service account token only (D-105)" || fail "runner: Google Cloud federation lost a boundary (D-105)"
+# The attack monitor (D-107): Cliff reads attacker-written logs, so it gets no write tool, no repository,
+# only Grafana and Cloudflare of the private reads, and `notes` (the board's knowledge) is its alone. What
+# it learned is judged on the board: only what strengthens detection applies without the user.
+grep -qF 'export const MONITOR_TOOLS = ["notes"];' services/runner/src/monitor.mjs \
+  && grep -qF 'allowedTools: MONITOR_TOOLS, onlyRepo: NO_REPOSITORY' services/runner/src/monitor.mjs \
+  && grep -qF 'onlyReads: ["grafana", "cloudflare"], primerEnabled: false' services/runner/src/monitor.mjs \
+  && grep -qF 'if (!ctx.monitor || !boardApi) throw new Error("only the attack monitor' services/runner/src/main.mjs \
+  && grep -qF 'part === "monitor" ? automationNow.monitor === true' services/runner/src/main.mjs \
+  && grep -qF 'export const WEAKENING = ["benign"] as const;' services/board/src/monitor.ts \
+  && grep -qF '(why ? out.proposed : out.applied).push(' services/board/src/monitor.ts \
+  && pass "monitor: Cliff reads only (no write tools, no repository, Grafana and Cloudflare), and only learnings that strengthen detection apply without the user (D-107)" || fail "monitor: Cliff's limits or the learning rule changed (D-107)"
 line_of() { echo "$aws_tool" | grep -n "$1" | head -1 | cut -d: -f1; }
 [ -n "$(line_of 'checkAwsCommand(argv)')" ] && [ "$(line_of 'checkAwsCommand(argv)')" -lt "$(line_of 'await allowWrite(ctx, "aws"')" ] && [ "$(line_of 'await allowWrite(ctx, "aws"')" -lt "$(line_of 'await runAwsWrite(')" ] \
   && echo "$aws_tool" | grep -q 'if (!observes(ctx.kind))' \
@@ -489,7 +500,7 @@ grep -qF 'export const MAINTAINER_TOOLS = ["gh", "status", "push", "pr", "engine
   && pass "runner: the maintainer reads nothing private, works in its one repository (gh and fetches too), never merges, and is never the supervisor's (D-88)" \
   || fail "runner: what the maintainer can read, reach or do changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
-[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
+[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory", "notes"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
   && grep -q 'check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command,' services/runner/src/main.mjs \
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \
