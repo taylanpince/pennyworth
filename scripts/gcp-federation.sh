@@ -14,8 +14,10 @@
 #
 # Not viewer, compute.viewer, run.viewer, cloudasset.viewer or iam.securityReviewer: their gets and
 # lists return instance metadata (GKE's kube-env), Cloud Run and Cloud Functions environment variables,
-# build steps and whole asset snapshots, which is where secrets live. Check what a permission's get or
-# list returns before adding it.
+# build steps and whole asset snapshots, which is where secrets live. Nor container.clusters.get/list:
+# a cluster that issues client certificates (the default before GKE 1.12) returns its admin client key
+# in masterAuth.clientKey, whatever the caller's permissions. Check what a permission's get or list
+# returns before adding it.
 set -euo pipefail
 [ $# -eq 3 ] || { sed -n '2,13p' "$0"; exit 2; }
 ORG="$1" PROJECT="$2" AWS_ACCOUNT="$3"
@@ -38,8 +40,6 @@ PERMISSIONS=(
   compute.targetHttpsProxies.get compute.targetHttpsProxies.list compute.targetPools.get compute.targetPools.list
   compute.urlMaps.get compute.urlMaps.list compute.regions.list compute.zones.list
   dns.managedZones.get dns.managedZones.list dns.resourceRecordSets.get dns.resourceRecordSets.list
-  # GKE clusters, without credentials (those need getCredentials) or the workloads' objects.
-  container.clusters.get container.clusters.list
 )
 ORG_ROLES=(roles/browser roles/logging.privateLogViewer roles/monitoring.viewer "organizations/$ORG/roles/$CUSTOM_ROLE")
 
@@ -83,7 +83,7 @@ if exists iam roles describe "$CUSTOM_ROLE" --organization "$ORG"; then
   q iam roles update "$CUSTOM_ROLE" --organization "$ORG" --permissions "$perms" >/dev/null
 else
   q iam roles create "$CUSTOM_ROLE" --organization "$ORG" --title "Pennyworth reader" --stage GA \
-    --description "Pennyworth's reads beyond logs and metrics: IAM policies, network and edge configuration, DNS, GKE clusters (D-105)" \
+    --description "Pennyworth's reads beyond logs and metrics: IAM policies, network and edge configuration, DNS (D-105)" \
     --permissions "$perms" >/dev/null
 fi
 for role in "${ORG_ROLES[@]}"; do

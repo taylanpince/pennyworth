@@ -65,11 +65,11 @@ export function writeProfiles(aws) {
   writeFileSync(join(aws.home, ".aws/config"), profilesConfig(aws), { mode: 0o600 });
 }
 
-/** The aws CLI's answer: { code, stdout, stderr }, never a rejection. */
+/** The aws CLI's answer: { code, stdout, stderr, timedOut }, never a rejection. */
 export function runAws(argv, { env, cwd, timeout = 60_000, maxBuffer = 16 * 1024 * 1024 } = {}) {
   return new Promise((resolve) => {
     execFile(argv[0], argv.slice(1), { env, cwd, timeout, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => {
-      resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: stdout ?? "", stderr: stderr || (err && typeof err.code !== "number" ? String(err.message) : "") });
+      resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: stdout ?? "", stderr: stderr || (err && typeof err.code !== "number" ? String(err.message) : ""), timedOut: Boolean(err?.killed) });
     });
   });
 }

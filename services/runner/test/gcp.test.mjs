@@ -99,6 +99,9 @@ describe("Google Cloud through workload identity federation (D-105)", () => {
     let e = await failing(async () => ({ code: 1, stdout: "", stderr: "spawn aws_signing_helper ENOENT" }));
     assert.equal(e.state, "refused");
     assert.match(e.message, /PATH/);
+    e = await failing(async () => ({ code: 1, stdout: "", stderr: "", timedOut: true }));
+    assert.equal(e.state, "unavailable");
+    assert.match(e.message, /30 seconds/);
     e = await failing(async () => ({ code: 1, stdout: "", stderr: "2026/12/17 error\nAccessDeniedException: Untrusted signing certificate\n" }));
     assert.match(e.message, /Untrusted signing certificate/);
     e = await failing(async () => hub, google({ sts: { status: 403, body: { error: "unauthorized_client", error_description: "The given credential is rejected by the attribute condition." } } }).fetchImpl);

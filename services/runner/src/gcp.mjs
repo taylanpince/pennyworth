@@ -88,6 +88,7 @@ export async function federatedToken(f, { fetchImpl = fetch, exec = runAws, now 
     throw new GcpAuthError(err.message, "refused");
   }
   const r = await exec(argv, { timeout: 30_000 });
+  if (r.timedOut) throw new GcpAuthError("aws_signing_helper didn't answer within 30 seconds (the TPM or Roles Anywhere stalled)", "unavailable");
   let c;
   try {
     c = JSON.parse(r.stdout);
