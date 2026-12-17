@@ -50,7 +50,10 @@ describe("Settings: the connections view", () => {
         ],
       },
     });
-    expect(v.gcloud).toMatchObject({ group: "laptop", state: "attention", checkedAt: "2026-11-16T10:00:00Z", action: { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" } });
+    // Every card has a section by purpose; Pushover sits with the attack monitor (D-108).
+    expect(v.pushover).toMatchObject({ group: "server", section: "notifications", action: { kind: "signin", provider: "pushover" } });
+    expect(Object.values(v).every((c) => c!.section)).toBe(true);
+    expect(v.gcloud).toMatchObject({ group: "server", section: "infrastructure", state: "attention", checkedAt: "2026-11-16T10:00:00Z", action: { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" } });
     expect(v.aws!.state).toBe("attention");
     expect(v.github).toMatchObject({ state: "ok", accounts: [{ label: "@octo", state: "ok" }] });
     expect(v.codex).toMatchObject({ state: "unknown", detail: "the runner didn't report it", action: { kind: "signin", provider: "codex" } });

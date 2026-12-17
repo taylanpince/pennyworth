@@ -1,5 +1,5 @@
 import type { Agents, Board, Bucket, Cadence, Card, IssueView, Models, RecurringView, TelegramStep, Update, Engine, Executor } from "./types";
-import type { Automation, AutomationView, Connections, SignInSession } from "./types";
+import type { Automation, AutomationView, Connections, MonitorStatus, SignInSession } from "./types";
 import type { Episode, Memory, MemoryKind, MemoryList, MemoryPatch, Sparklines, Stats, StatsRange } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -99,6 +99,8 @@ export const api = {
   finishPasteSignIn: (provider: string, callback: string) => call<unknown>("POST", `/api/connections/${provider}/finish`, { callback }),
   startSignIn: (provider: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}`, {}),
   answerSignIn: (provider: string, text: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}/input`, { text }),
+  monitorStatus: () => call<MonitorStatus>("GET", "/api/monitor/status"),
+  pauseAlerts: (hours: number) => call<{ pausedUntil: string | null }>("POST", "/api/monitor/pause", { hours }),
   cancelSignIn: (provider: string) => call<{ session: SignInSession | null }>("POST", `/api/connections/signin/${provider}/cancel`, {}),
   telegramStart: (phone: string) => call<TelegramStep>("POST", "/api/telegram/start", { phone }),
   telegramCode: (login_id: string, code: string) => call<TelegramStep>("POST", "/api/telegram/code", { login_id, code }),

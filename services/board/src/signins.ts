@@ -8,7 +8,7 @@ import { z } from "zod";
  * no credential ever comes back. In memory only: a board restart drops sessions in flight.
  */
 
-export const SIGNIN_PROVIDERS = ["gcloud", "aws", "gh", "github", "codex", "paperclip-codex", "claude", "openrouter"] as const;
+export const SIGNIN_PROVIDERS = ["gcloud", "aws", "gh", "github", "codex", "paperclip-codex", "claude", "openrouter", "pushover", "pushover-test"] as const;
 export type SignInProvider = (typeof SIGNIN_PROVIDERS)[number];
 
 export type SignInStatus = "starting" | "waiting" | "done" | "failed" | "cancelled";

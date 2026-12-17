@@ -6,6 +6,7 @@ import { roleCredentials, writeProfiles } from "./aws.mjs";
 import { REPO_ROOT } from "./config.mjs";
 import { inDevshells } from "./engines.mjs";
 import { accessToken } from "./gcp.mjs";
+import { pushoverCredentials, sendAlert, validatePushover } from "./notify.mjs";
 
 /**
  * Sign-ins on the laptop, started from the board's Settings page (D-66). Each driver runs the tool's
@@ -64,6 +65,7 @@ export function ghExtraScopes(statusText) {
 export function drivers(cfg, deps = {}) {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const exec = deps.run ?? run;
+  const pushoverFile = join(cfg.secretsDir, "pushover.json");
   const llm = (argv) => inDevshells(cfg.devshells.flake, [cfg.devshells.engine_shell], argv);
   let codexLogin;
   let claudeLogin;
@@ -220,6 +222,37 @@ export function drivers(cfg, deps = {}) {
         return "Saved. Claude jobs use it from their next run (it lasts a year).";
       },
     },
+    // The attack monitor's phone alerts (D-108): the user key, then the app token, checked with Pushover,
+    // saved where only the runner reads them (pushover.json, hidden from jobs), and a test sent.
+    pushover: {
+      prompt: { label: "Your Pushover user key (on your Pushover dashboard)", secret: true },
+      async onInput(text, s) {
+        const value = text.trim();
+        if (!/^[A-Za-z0-9]{20,40}$/.test(value)) throw new Error("That doesn't look like a Pushover key: 30 letters and digits.");
+        if (!s.user) {
+          s.user = value;
+          return { prompt: { label: "Your Pushover app token (pushover.net/apps/build: create one called Pennyworth)", secret: true } };
+        }
+        const creds = { user: s.user, token: value, sound: pushoverCredentials(pushoverFile)?.sound ?? "siren" };
+        try {
+          await validatePushover(creds, fetchImpl);
+        } catch (err) {
+          s.user = undefined;
+          throw new Error(`${err.message}. Start with the user key again.`);
+        }
+        writeSecret(pushoverFile, JSON.stringify(creds));
+        await sendAlert(creds, { kind: "normal", message: "Pennyworth: phone alerts are set up. An attack comes as an emergency, with the siren, until you acknowledge it." }, fetchImpl);
+        return "Saved, and a test notification is on its way to your devices.";
+      },
+    },
+    "pushover-test": {
+      async quick() {
+        const creds = pushoverCredentials(pushoverFile);
+        if (!creds) throw new Error("Pushover isn't set up yet.");
+        await sendAlert(creds, { kind: "normal", message: "Pennyworth: a test notification from Settings." }, fetchImpl);
+        return "Sent. It should be on your devices in a few seconds.";
+      },
+    },
     openrouter: {
       prompt: { label: "OpenRouter API key", secret: true },
       async onInput(text) {
@@ -309,7 +342,11 @@ export class SignInRunner {
     if (s.done) return;
     if (s.d.onInput) {
       this.send(s, { status: "waiting", message: "Checking…" });
-      return s.d.onInput(text).then((msg) => this.stop(s, "done", msg), (err) => this.send(s, { status: "waiting", prompt: s.d.prompt, message: String(err.message ?? err).slice(0, 300) }));
+      // A driver may ask for something more (Pushover: the key, then the token); an error asks again from the start.
+      return s.d.onInput(text, s).then(
+        (r) => (r && typeof r === "object" && r.prompt ? ((s.prompt = r.prompt), this.send(s, { status: "waiting", prompt: r.prompt, message: undefined })) : this.stop(s, "done", r)),
+        (err) => ((s.prompt = undefined), this.send(s, { status: "waiting", prompt: s.d.prompt, message: String(err.message ?? err).slice(0, 300) })),
+      );
     }
     if (!s.child || !s.d.input) return;
     s.answered = true;

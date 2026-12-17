@@ -214,8 +214,8 @@ monitor:
   effort: medium
   second_look: { engine: claude }  # a notable or attack verdict is checked again before anyone is woken; false to skip
   board_url: ""                  # the board as your phone reaches it (https://<host>.ts.net), for the alert's link to the task
-# Phone alerts: scripts/pushover-auth.sh saves your Pushover user key and an app token (pushover.json in the
-# secrets folder) and sends a test. A new attack is an emergency alert (repeats until acknowledged).
+# Phone alerts: set up Pushover in Settings → Attack monitor (your user key and an app token, checked with
+# Pushover and saved as pushover.json in the secrets folder; a test follows). A new attack is an emergency alert.
 
 # The crew's own PRs (docs/design/automation.md): new reviews and failed checks start the author's next
 # turn without you. Read-only GraphQL with your gh login; the turn's writes are checked as always, and
