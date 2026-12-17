@@ -1948,7 +1948,7 @@ async function startJob({ issue, instructions, event = false }) {
     // one-hour token of the job's own (D-53).
     const runShells = observing && cfg.gcp.shell && !shells.includes(cfg.gcp.shell) ? [...shells, cfg.gcp.shell] : shells;
     gcp = observing
-      ? await gcpSession({ credentialsFile: cfg.gcp.credentialsFile, dir: join(cfg.stateDir, "gcloud", issue.identifier), project: cfg.gcp.projects[0], log: (m, f) => log(m, { issue: issue.identifier, ...f }) })
+      ? await gcpSession({ gcp: cfg.gcp, dir: join(cfg.stateDir, "gcloud", issue.identifier), project: cfg.gcp.projects[0], log: (m, f) => log(m, { issue: issue.identifier, ...f }) })
       : undefined;
     if (gcp && gcp.state !== "ok" && gcp.state !== "missing") log("gcp unavailable for the job", { issue: issue.identifier, state: gcp.state, detail: gcp.detail });
     // AWS for the same engines (D-59): read roles for the job; changes only through `pennyworth aws`.
@@ -1998,7 +1998,7 @@ async function startJob({ issue, instructions, event = false }) {
           buildkite: existsSync(cfg.buildkiteTokenFile),
           ashby: existsSync(cfg.ashbyTokenFile),
           sources: slackSources(`${full.description ?? ""}\n${parent?.description ?? ""}\n${instructions}`),
-          gcp: { state: gcp.state, detail: gcp.detail, projects: cfg.gcp.projects },
+          gcp: { state: gcp.state, detail: gcp.detail, projects: cfg.gcp.projects, serviceAccount: cfg.gcp.federation?.serviceAccount },
           aws: aws ? { state: aws.state, detail: aws.detail, accounts: aws.accounts, unavailable: aws.unavailable, writeRoles: aws.writeRoles } : undefined,
         }
       : undefined;

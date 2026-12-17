@@ -30,12 +30,13 @@ export const ANYWHERE_PROFILE = "pennyworth-anywhere";
  * TPM and calls Roles Anywhere's CreateSession. Every account's read profile assumes its read role
  * from it. Only the runner runs this; jobs can reach neither the key file nor the TPM.
  */
-export function anywhereProcess(r) {
-  const args = ["credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region];
+export function anywhereArgv(r) {
+  const argv = ["aws_signing_helper", "credential-process", "--certificate", r.certificate, "--private-key", r.privateKey, "--trust-anchor-arn", r.trustAnchorArn, "--profile-arn", r.profileArn, "--role-arn", r.roleArn, "--region", r.region];
   // credential_process runs through a shell: plain path and ARN characters only.
-  if (args.some((a) => !/^[\w@%+=:,./-]+$/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths and ARNs may only contain letters, digits and @%+=:,./_-", "refused");
-  return ["aws_signing_helper", ...args].join(" ");
+  if (argv.some((a) => !/^[\w@%+=:,./-]+$/.test(a))) throw new AwsAuthError("aws.roles_anywhere paths and ARNs may only contain letters, digits and @%+=:,./_-", "refused");
+  return argv;
 }
+export const anywhereProcess = (r) => anywhereArgv(r).join(" ");
 
 /** Pennyworth's ~/.aws/config: its SSO session, and a read and a write profile per account. */
 export function profilesConfig(aws) {

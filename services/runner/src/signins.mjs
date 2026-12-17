@@ -89,10 +89,13 @@ export function drivers(cfg, deps = {}) {
   }
   return {
     gcloud: {
-      command: () => ({
-        argv: inDevshells(cfg.devshells.flake, [cfg.gcp.shell], ["gcloud", "auth", "application-default", "login", "--no-launch-browser", "--disable-quota-project"]),
-        env: { CLOUDSDK_CONFIG: dirname(cfg.gcp.credentialsFile) },
-      }),
+      command: () => {
+        if (cfg.gcp.auth === "federation") throw new Error("Google Cloud reads with Pennyworth's service account through AWS (gcp.auth federation): there's nothing to sign in to");
+        return {
+          argv: inDevshells(cfg.devshells.flake, [cfg.gcp.shell], ["gcloud", "auth", "application-default", "login", "--no-launch-browser", "--disable-quota-project"]),
+          env: { CLOUDSDK_CONFIG: dirname(cfg.gcp.credentialsFile) },
+        };
+      },
       read: (out) => ({
         url: lastMatch(out, /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?[^\s"']+/)?.[0],
         prompt: /enter the verification code/i.test(out) ? { label: "The verification code Google shows after you approve", secret: false } : undefined,

@@ -409,6 +409,12 @@ grep -qF 'aws.auth === "roles-anywhere" && kind === "read" ? aws.rolesAnywhere :
   && grep -qF 'export const TPM_DEVICES = ["/dev/tpmrm0", "/dev/tpm0"];' services/runner/src/config.mjs \
   && ! grep -q 'credential_process' services/runner/src/engines.mjs \
   && pass "runner: Roles Anywhere signs for read roles only, and jobs can't reach the TPM key or device" || fail "runner: Roles Anywhere lost a boundary (D-104)"
+# Google Cloud through federation (D-105): only on top of Roles Anywhere; the runner alone signs for the
+# hub role, and a job gets nothing but the service account's one-hour token in its gcloud config.
+grep -qF 'lifetime: "3600s"' services/runner/src/gcp.mjs \
+  && grep -qF 'if (!anywhere) throw new Error("gcp.auth federation needs aws.auth roles-anywhere' services/runner/src/config.mjs \
+  && ! grep -qE 'federatedToken|callerIdentityToken|aws_signing_helper' services/runner/src/engines.mjs services/runner/src/prompt.mjs \
+  && pass "runner: Google Cloud federation hands jobs a one-hour service account token only (D-105)" || fail "runner: Google Cloud federation lost a boundary (D-105)"
 line_of() { echo "$aws_tool" | grep -n "$1" | head -1 | cut -d: -f1; }
 [ -n "$(line_of 'checkAwsCommand(argv)')" ] && [ "$(line_of 'checkAwsCommand(argv)')" -lt "$(line_of 'await allowWrite(ctx, "aws"')" ] && [ "$(line_of 'await allowWrite(ctx, "aws"')" -lt "$(line_of 'await runAwsWrite(')" ] \
   && echo "$aws_tool" | grep -q 'if (!observes(ctx.kind))' \

@@ -12,6 +12,17 @@ env_get() { sed -n "s/^$1=//p" "$env_file" | tail -1 | sed -e 's/^["'\'']//' -e 
 PENNYWORTH_SECRETS_DIR="${PENNYWORTH_SECRETS_DIR:-$(env_get PENNYWORTH_SECRETS_DIR)}"
 : "${PENNYWORTH_SECRETS_DIR:?set PENNYWORTH_SECRETS_DIR in .env}"
 dir="${PENNYWORTH_SECRETS_DIR/#\~/$HOME}/gcloud"
+auth="$(node --input-type=module -e "import { loadConfig } from './services/runner/src/config.mjs'; console.log(loadConfig().gcp.auth)")"
+if [ "$auth" = federation ]; then
+  # D-105: Pennyworth's own service account through AWS; nothing to sign in to. Prove the exchange works.
+  exec node --input-type=module -e "
+import { loadConfig } from './services/runner/src/config.mjs';
+import { gcpToken } from './services/runner/src/gcp.mjs';
+const { gcp } = loadConfig();
+const r = await gcpToken(gcp).catch((e) => { console.error('error: ' + e.message); process.exit(1); });
+console.log('gcp.auth is federation: no sign-in needed. ' + gcp.federation.serviceAccount + ' token ok, valid until ' + new Date(r.expiresAt).toLocaleTimeString() + '.');
+"
+fi
 umask 077
 mkdir -p "$dir" && chmod 0700 "$dir"
 run_gcloud() {

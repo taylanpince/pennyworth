@@ -53,6 +53,20 @@ function rolesAnywhere(aws, awsHome) {
   };
 }
 
+/**
+ * gcp.federation (D-105): Pennyworth's read-only service account, reached through Workload Identity
+ * Federation from the AWS hub role (D-104), so it needs aws.auth roles-anywhere.
+ */
+function gcpFederation(gcp, anywhere) {
+  if (!anywhere) throw new Error("gcp.auth federation needs aws.auth roles-anywhere: Google trusts the AWS hub role");
+  const f = gcp.federation ?? {};
+  if (!/^\/\/iam\.googleapis\.com\/projects\/\d+\/locations\/global\/workloadIdentityPools\/[a-z0-9-]+\/providers\/[a-z0-9-]+$/.test(f.audience ?? ""))
+    throw new Error("gcp.federation.audience must be the provider's name, //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>");
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/.test(f.service_account ?? ""))
+    throw new Error("gcp.federation.service_account must be a service account's email, <name>@<project>.iam.gserviceaccount.com");
+  return { audience: f.audience, serviceAccount: f.service_account, rolesAnywhere: anywhere };
+}
+
 /** Runner configuration: config/runner.yaml (or the example) plus .env and system.yaml. */
 export function loadConfig() {
   const env = { ...loadEnv(process.env.PENNYWORTH_ENV_FILE ?? join(REPO_ROOT, ".env")), ...process.env };
@@ -73,6 +87,9 @@ export function loadConfig() {
   if (awsAuth === "iam" && cfg.aws?.accounts?.some((a) => a.write_role)) throw new Error("AWS IAM authentication is read-only; remove write_role");
   // Roles Anywhere (D-104): reads with atlas's TPM-held certificate; write roles, if any, still need Identity Center.
   const anywhere = awsAuth === "roles-anywhere" ? rolesAnywhere(cfg.aws, awsHome) : undefined;
+  const gcpAuth = cfg.gcp?.auth ?? "user";
+  if (!["user", "federation"].includes(gcpAuth)) throw new Error("gcp.auth must be user or federation");
+  const federation = gcpAuth === "federation" ? gcpFederation(cfg.gcp, anywhere) : undefined;
   if (awsAuth !== "sso" && cfg.aws?.accounts?.some((a) => !/^[\w-]+$/.test(a?.name ?? "") || !/^\d{12}$/.test(a?.id ?? "") || !/^[\w+=,.@-]+$/.test(a?.read_role ?? "") || !/^[a-z0-9-]+$/.test(a?.region ?? cfg.aws.region ?? anywhere?.region ?? ""))) {
     throw new Error(`AWS ${awsAuth} accounts require name, a quoted 12-digit id, region and read_role`);
   }
@@ -131,6 +148,8 @@ export function loadConfig() {
     ashbyMcpUrl: env.ASHBY_RUNNER_URL ?? cfg.ashby?.url ?? "http://127.0.0.1:3131/mcp/read",
     ashbyTokenFile: join(secrets, "ashby_mcp_read_token"),
     gcp: {
+      auth: gcpAuth,
+      ...(federation ? { federation } : {}),
       credentialsFile: gcpCredentials,
       projects: (cfg.gcp?.projects ?? []).filter(Boolean),
       shell: cfg.gcp?.shell ?? "pulumi",
