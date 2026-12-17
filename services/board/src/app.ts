@@ -642,7 +642,7 @@ export function createApp(opts: AppOptions): Server {
   // Stats (D-62): the runner's per-job usage, and the Stats view.
   const statsApi = statsRoutes({ paperclip: pc, stats: store.stats, memory: store.memory, timezone: opts.timezone, log });
   // The attack monitor (D-107): Cliff's checks and knowledge.
-  const monitorApi = monitorRoutes({ monitor: store.monitor, log, fail: (status, message) => new HttpError(status, message) });
+  const monitorApi = monitorRoutes({ monitor: store.monitor, pc, store, timezone: opts.timezone, log, fail: (status, message) => new HttpError(status, message) });
 
   // The tasks bridge (Assistant tools) and the runner (recurring runs), with the internal token (D-25).
   const internal: typeof routes = [

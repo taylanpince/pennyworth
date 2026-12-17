@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-107) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-108) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -324,6 +324,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 
 - **Cliff reads attacker-written text, so he has no way to act.** His check (`services/runner/src/monitor.mjs`) gets Grafana and Cloudflare of the private reads, read-only AWS and Google Cloud, no repository, and `pennyworth notes` alone. Never give the monitor a write tool, Slack, Primer or the tasks bridge, and never let its text decide anything: the board validates `check.json` and code decides what follows.
 - **Learning is asymmetric, in `services/board/src/monitor.ts`, not the prompt.** What strengthens detection applies at once (capped); `benign`, replacements and anything that reads as looking away wait for the user. Don't move a kind into `STRENGTHENING` that can make Cliff ignore something, and keep `LOOKS_AWAY` when you change the rule.
+- **Who gets woken is code's (D-108).** `monitoralerts.ts` opens incidents by code's fingerprint, rate-limits updates and alerts, and builds every word the phone shows (`phoneText`). Only `services/runner/src/notify.mjs` calls Pushover; never put log text in an alert, and run anything of Cliff's through `clean` before it reaches a task or a comment. The incident's description carries `source:monitor:`, never `RUNNER_MARKER` (that would stop an Engineer assigned to it).
 - **The monitor is off unless set true** (`automation.monitor`, or Settings), even with the rest of the automation on: `automation("monitor")` needs an explicit true, so a board from before it can't start it.
 
 ### ClickHouse

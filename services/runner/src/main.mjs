@@ -14,7 +14,7 @@ import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
 import { ghRefusal, runGh } from "./ghread.mjs";
 import { isMaintainerRole, MAINTAINER_TOOLS, maintainerGhRefusal, maintainerInstructions } from "./maintainer.mjs";
 import { gcpSession } from "./gcp.mjs";
-import { monitorConfig, notesTool, runCheck } from "./monitor.mjs";
+import { monitorConfig, notesTool, pollReceipts, runCheck } from "./monitor.mjs";
 import { awsSession, checkAwsCommand, runAwsWrite, showCommand } from "./aws.mjs";
 import { linkFiles, mentionedFiles, outputs, shareable, shareOutputs, syncFiles } from "./files.mjs";
 import { changesSummary, defaultBranch, detectShells, ensureClone, ensureGuardHooks, git, remoteIsEmpty } from "./git.mjs";
@@ -115,6 +115,11 @@ async function poll() {
     monitorRun = runCheck({ cfg, board: boardApi, runAgent, gcpSession, awsSession, repoHelper, log, logsDir, modelState: monitorModel })
       .catch((err) => log("monitor check failed", { err: String(err.message ?? err).slice(0, 300) }))
       .finally(() => (monitorRun = undefined));
+  }
+  // Emergency alerts waiting to be acknowledged on the phone, once a minute (D-107).
+  if (boardApi && Date.now() - lastReceiptCheck >= 60_000) {
+    lastReceiptCheck = Date.now();
+    await pollReceipts({ cfg, board: boardApi, log }).catch((err) => log("monitor receipts failed", { err: String(err.message ?? err).slice(0, 300) }));
   }
   // Merges you asked for (D-46), at most once a minute.
   if (Date.now() - lastMergeCheck >= 60_000) {
@@ -404,6 +409,7 @@ const automation = (part) => automationNow.enabled && (part === "monitor" ? auto
 // The check in flight, and the model this install turned out not to have (D-107).
 let monitorRun;
 const monitorModel = {};
+let lastReceiptCheck = 0;
 
 async function syncAutomation() {
   if (!boardApi || Date.now() - lastAutomationSync < 30_000) return;

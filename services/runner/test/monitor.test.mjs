@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { privateReads } from "../src/engines.mjs";
-import { CHECK_FILE, MONITOR_TOOLS, NO_REPOSITORY, REPORT_FILE, checkWindow, modelUnavailable, monitorConfig, monitorPrompt, notesTool, runCheck } from "../src/monitor.mjs";
+import { CHECK_FILE, MONITOR_TOOLS, NO_REPOSITORY, REPORT_FILE, checkWindow, modelUnavailable, monitorConfig, monitorPrompt, notesTool, pollReceipts, runCheck } from "../src/monitor.mjs";
+import { pushoverCredentials, receiptState, sendAlert } from "../src/notify.mjs";
 
 const T = Date.parse("2026-12-17T12:00:00Z");
 
 /** The runner's pieces, faked: the board, the engine run, the cloud sessions and the tool helper. */
-function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile = false } = {}) {
+function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile = false, alerts = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pw-monitor-"));
   const logsDir = join(dir, "logs");
   mkdirSync(logsDir);
@@ -24,6 +25,8 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
     post: async (path, body) => {
       posts.push({ path, body });
       if (path.endsWith("/second")) return { id: "x", second: { verdict: body.check?.verdict ?? null, status: body.status } };
+      if (path.endsWith("/settle")) return { alerts, opened: alerts.map((a) => a.identifier).filter(Boolean), updated: [] };
+      if (path.endsWith("/receipt") || path.endsWith("/sent")) return { ok: true };
       return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: body.check?.verdict ?? null, learned: { applied: [], proposed: [], dropped: 0 } };
     },
   };
@@ -59,7 +62,8 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
 
 describe("the attack monitor's check (D-107)", () => {
   it("defaults to Codex on Astra 6.3 at medium effort, every 30 minutes, with a Claude second look", () => {
-    assert.deepEqual(monitorConfig(), { intervalMinutes: 30, deadlineMinutes: 20, engine: "codex", model: "gpt-6.3-astra", fallbackModel: "gpt-6-astra", effort: "medium", secondLook: { engine: "claude", model: undefined } });
+    assert.deepEqual(monitorConfig(), { intervalMinutes: 30, deadlineMinutes: 20, engine: "codex", model: "gpt-6.3-astra", fallbackModel: "gpt-6-astra", effort: "medium", secondLook: { engine: "claude", model: undefined }, boardUrl: undefined });
+    assert.equal(monitorConfig({ board_url: "http://evil.example/x" }).boardUrl, undefined, "https, no path");
     assert.equal(monitorConfig({ interval_minutes: 1 }).intervalMinutes, 10, "never more often than every 10 minutes");
     assert.equal(monitorConfig({ second_look: false }).secondLook, undefined);
   });
@@ -90,7 +94,8 @@ describe("the attack monitor's check (D-107)", () => {
     assert.equal(rec.body.status, "done");
     assert.equal(rec.body.windowFrom, "2026-12-17T11:25:00.000Z");
     assert.match(rec.body.report, /queried firewall events/);
-    assert.equal(posts.length, 1);
+    // Then the board decides what follows.
+    assert.deepEqual(posts.slice(1).map((p) => p.path), [`/internal/runner/monitor/checks/${rec.body.id}/settle`]);
   });
 
   it("checks a notable or attack verdict again on Claude, independently, before anyone is woken", async () => {
@@ -99,7 +104,7 @@ describe("the attack monitor's check (D-107)", () => {
     assert.equal(runs.length, 2);
     assert.equal(runs[1].engine.kind, "claude");
     assert.match(runs[1].prompt, /A second look[\s\S]*came back `attack`[\s\S]*<<<FIRST_CHECK/);
-    assert.equal(posts[1].path, `/internal/runner/monitor/checks/${posts[0].body.id}/second`);
+    assert.deepEqual(posts.slice(1).map((p) => p.path), [`/internal/runner/monitor/checks/${posts[0].body.id}/second`, `/internal/runner/monitor/checks/${posts[0].body.id}/settle`]);
     assert.equal(r.second.verdict, "notable");
   });
 
@@ -163,5 +168,72 @@ describe("the attack monitor's check (D-107)", () => {
     assert.deepEqual(privateReads(cfg).map((r) => r.name), ["grafana", "slack", "cloudflare", "ashby"]);
     assert.deepEqual(privateReads({ ...cfg, onlyReads: ["grafana", "cloudflare"] }).map((r) => r.name), ["grafana", "cloudflare"]);
     assert.ok(existsSync(join(dir, "slack")) && readFileSync(join(dir, "slack"), "utf8") === "tok");
+  });
+
+  it("sends the board's alerts to the phone with a link to the task, and hands back the receipt", async () => {
+    const { deps, posts, dir } = harness({ verdict: "attack", second: "attack", alerts: [{ id: 7, kind: "emergency", message: "ATTACK: OTP brute force · PEN-9", identifier: "PEN-9" }] });
+    deps.cfg.secretsDir = dir;
+    deps.cfg.monitor = { board_url: "https://pennyworth.example.ts.net/" };
+    writeFileSync(join(dir, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    const sent = [];
+    deps.fetchImpl = async (url, init) => (sent.push({ url, body: Object.fromEntries(init.body) }), Response.json({ status: 1, receipt: "r".repeat(30) }));
+    const r = await runCheck(deps);
+    assert.deepEqual(r.opened, ["PEN-9"]);
+    assert.equal(sent[0].url, "https://api.pushover.net/1/messages.json");
+    assert.deepEqual(sent[0].body, { token: "a".repeat(30), user: "u".repeat(30), title: "Pennyworth", message: "ATTACK: OTP brute force · PEN-9", url: "https://pennyworth.example.ts.net/#/t/PEN-9", url_title: "Open the task", priority: "2", retry: "60", expire: "3600", sound: "siren" });
+    assert.deepEqual(posts.at(-1), { path: "/internal/runner/monitor/alerts/7/receipt", body: { receipt: "r".repeat(30) } });
+  });
+
+  it("tells the board a normal alert went, and tries a failed settle again", async () => {
+    const { deps, posts, dir } = harness({ alerts: [{ id: 5, kind: "normal", message: "blind on aws" }] });
+    deps.cfg.secretsDir = dir;
+    deps.retryMs = 1;
+    writeFileSync(join(dir, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    deps.fetchImpl = async () => Response.json({ status: 1 });
+    const post = deps.board.post;
+    let failures = 1;
+    deps.board.post = async (path, body) => {
+      if (path.endsWith("/settle") && failures-- > 0) throw new Error("board POST settle → 500");
+      return post(path, body);
+    };
+    await runCheck(deps);
+    assert.equal(posts.filter((p) => p.path.endsWith("/settle")).length, 1);
+    assert.deepEqual(posts.at(-1), { path: "/internal/runner/monitor/alerts/5/sent", body: {} });
+  });
+
+  it("sends nothing, and says so, without Pushover credentials", async () => {
+    const logs = [];
+    const { deps } = harness({ verdict: "attack", alerts: [{ id: 1, kind: "emergency", message: "ATTACK" }] });
+    deps.cfg.secretsDir = deps.cfg.stateDir;
+    deps.log = (m) => logs.push(m);
+    deps.fetchImpl = async () => assert.fail("no credentials, no call");
+    await runCheck(deps);
+    assert.ok(logs.includes("monitor alerts not sent: no Pushover credentials (pushover.json)"));
+  });
+
+  it("reads Pushover's answers: credentials, a normal alert, and an emergency's receipt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pw-pushover-"));
+    writeFileSync(join(dir, "bad.json"), JSON.stringify({ user: "x", token: "y" }));
+    assert.equal(pushoverCredentials(join(dir, "bad.json")), undefined);
+    assert.equal(pushoverCredentials(join(dir, "none.json")), undefined);
+    const creds = { user: "u".repeat(30), token: "a".repeat(30), sound: "siren" };
+    let body;
+    await sendAlert(creds, { kind: "normal", message: "blind on aws" }, async (_u, init) => ((body = Object.fromEntries(init.body)), Response.json({ status: 1 })));
+    assert.equal(body.priority, undefined);
+    assert.equal(body.sound, undefined);
+    await assert.rejects(sendAlert(creds, { kind: "normal", message: "x" }, async () => Response.json({ status: 0, errors: ["user key is invalid"] }, { status: 400 })), /user key is invalid/);
+    assert.deepEqual(await receiptState(creds, "r".repeat(30), async () => Response.json({ status: 1, acknowledged: 1, acknowledged_at: 1797600000 })), { acknowledgedAt: new Date(1797600000 * 1000).toISOString() });
+    assert.deepEqual(await receiptState(creds, "r".repeat(30), async () => Response.json({ status: 1, acknowledged: 0, expired: 1 })), { expired: true });
+    await assert.rejects(receiptState(creds, "../../x", async () => assert.fail()), /bad receipt/);
+  });
+
+  it("tells the board when an emergency alert was acknowledged", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pw-receipts-"));
+    writeFileSync(join(dir, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    const posted = [];
+    const board = { get: async () => ({ alerts: [{ id: 3, receipt: "r".repeat(30) }, { id: 4, receipt: "s".repeat(30) }] }), post: async (path, body) => posted.push({ path, body }) };
+    const fetchImpl = async (url) => Response.json(String(url).includes("rrrr") ? { status: 1, acknowledged: 1, acknowledged_at: 1797600000 } : { status: 1, acknowledged: 0, expired: 0 });
+    await pollReceipts({ cfg: { secretsDir: dir }, board, log: () => {}, fetchImpl });
+    assert.deepEqual(posted, [{ path: "/internal/runner/monitor/alerts/3/done", body: { acknowledgedAt: new Date(1797600000 * 1000).toISOString() } }]);
   });
 });
