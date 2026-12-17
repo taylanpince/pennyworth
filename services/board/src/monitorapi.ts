@@ -4,6 +4,9 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { BadRequest } from "./board.js";
 import { CheckReportSchema, KNOWLEDGE_KINDS, KnowledgeNotFound, SecondLookSchema, type MonitorStore } from "./monitor.js";
+import { acknowledged, settle, sweep } from "./monitoralerts.js";
+import type { Paperclip } from "./paperclip.js";
+import type { Store } from "./store.js";
 
 type Route = { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, url: URL) => Promise<unknown> };
 
@@ -26,7 +29,11 @@ const Entry = z
   })
   .strict();
 
-export function monitorRoutes({ monitor, log, fail }: { monitor: MonitorStore; log: Logger; fail: (status: number, message: string) => Error }) {
+const Receipt = z.object({ receipt: z.string().regex(/^[A-Za-z0-9]{10,64}$/) }).strict();
+const Done = z.object({ acknowledgedAt: z.iso.datetime().optional() }).strict();
+const Pause = z.object({ hours: z.number().min(0).max(48) }).strict();
+
+export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { monitor: MonitorStore; pc: Paperclip; store: Store; timezone: string; log: Logger; fail: (status: number, message: string) => Error }) {
   const internal: Route[] = [
     {
       // A finished check: validated and learned from here, whatever the runner thought of it.
@@ -49,6 +56,56 @@ export function monitorRoutes({ monitor, log, fail }: { monitor: MonitorStore; l
         return { id: c.id, second: c.second };
       },
     },
+    {
+      // After the last look: tasks, updates and the alerts the runner is to send (stage 2b). Once per check.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/checks\/([0-9a-z-]{8,64})\/settle$/,
+      handle: async (m) => {
+        if (!monitor.check(m[1]!)) throw fail(404, "no such check");
+        const out = await settle({ pc, store, monitor, log, timezone }, m[1]!);
+        if (out.opened.length || out.alerts.length) log.warn({ check: m[1], opened: out.opened, updated: out.updated, alerts: out.alerts.map((a) => a.kind) }, "monitor settled");
+        return out;
+      },
+    },
+    {
+      // Before each check: recent checks left unsettled, and alerts never sent.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/sweep$/,
+      handle: async () => {
+        const out = await sweep({ pc, store, monitor, log, timezone });
+        if (out.settled.length) log.warn({ settled: out.settled, alerts: out.alerts.length }, "monitor: swept checks left unsettled");
+        return out;
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/alerts\/(\d{1,9})\/receipt$/,
+      handle: async (m, body) => {
+        if (!monitor.setReceipt(Number(m[1]), parse(Receipt, body).receipt)) throw fail(404, "no such alert");
+        return { ok: true };
+      },
+    },
+    {
+      // A normal alert Pushover took: it won't come back from a repeated settle.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/alerts\/(\d{1,9})\/sent$/,
+      handle: async (m) => {
+        if (!monitor.markSent(Number(m[1]))) throw fail(404, "no such alert");
+        return { ok: true };
+      },
+    },
+    {
+      // Acknowledged on the phone (or expired): the incident's task says when.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/alerts\/(\d{1,9})\/done$/,
+      handle: async (m, body) => {
+        const { acknowledgedAt } = parse(Done, body);
+        if (acknowledgedAt) await acknowledged({ pc, monitor, timezone }, Number(m[1]), acknowledgedAt);
+        else monitor.finishAlert(Number(m[1]));
+        return { ok: true };
+      },
+    },
+    { method: "GET", path: /^\/internal\/runner\/monitor\/alerts\/pending$/, handle: async () => ({ alerts: monitor.pendingReceipts() }) },
     { method: "GET", path: /^\/internal\/runner\/monitor\/context$/, handle: async () => monitor.context() },
     {
       // `pennyworth notes <id>`: an active entry's whole text, for Cliff. Proposals and rejected ones aren't his to read.
@@ -82,6 +139,21 @@ export function monitorRoutes({ monitor, log, fail }: { monitor: MonitorStore; l
       },
     },
     { method: "GET", path: /^\/api\/monitor\/knowledge$/, handle: async () => ({ knowledge: monitor.knowledge(["active", "proposed"]) }) },
+    {
+      method: "GET",
+      path: /^\/api\/monitor\/status$/,
+      handle: async () => ({ pausedUntil: monitor.meta("paused_until") ?? null, incidents: monitor.incidents() }),
+    },
+    {
+      // Pause the phone for a while (checks and tasks go on); 0 resumes.
+      method: "POST",
+      path: /^\/api\/monitor\/pause$/,
+      handle: async (_m, body) => {
+        const { hours } = parse(Pause, body);
+        monitor.setMeta("paused_until", hours ? new Date(Date.now() + hours * 3_600_000).toISOString() : undefined);
+        return { pausedUntil: monitor.meta("paused_until") ?? null };
+      },
+    },
     {
       method: "POST",
       path: /^\/api\/monitor\/knowledge$/,

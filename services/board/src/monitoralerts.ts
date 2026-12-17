@@ -1,0 +1,298 @@
+// What a check sets off (D-107, stage 2b): an Urgent task for a new attack, updates on the ones already
+// open, and the alerts the runner sends to the user's phone. All of it is decided here, in code: Cliff's
+// text never decides on its own whether anyone is woken, which task an attack belongs to, or what the
+// phone shows. The plan is pure (plan()); settle() carries it out against Paperclip and the board.
+import { createHash } from "node:crypto";
+import type { Logger } from "pino";
+import { RUNNER_MARKER } from "./board.js";
+import { clean, type Check, type CheckRow, type Incident, type MonitorStore } from "./monitor.js";
+import type { Issue, Paperclip } from "./paperclip.js";
+import type { Store } from "./store.js";
+
+type Finding = Check["findings"][number];
+
+export const CAPS = { newIncidentsPerHour: 3, emergencyPerHour: 6 };
+/** Routine updates on an open incident, at most this often; a new vector or a higher severity goes at once. */
+export const UPDATE_GAP_MS = 30 * 60_000;
+/** Another emergency alert for the same incident, at most this often (and only when it escalates). */
+export const REALERT_GAP_MS = 60 * 60_000;
+/** No finding for this long: "quiet since", once, and no more updates until it's seen again. */
+export const QUIET_AFTER_MS = 6 * 3_600_000;
+/** Consecutive failures of a source (or of the check) before the user hears the monitor is blind. */
+export const BLIND_AFTER = 2;
+export const MONITOR_MARKER = "<!-- pennyworth-monitor -->";
+
+const RANK: Record<string, number> = { info: 0, low: 1, high: 2, critical: 3 };
+const rank = (s: string | undefined) => RANK[s ?? ""] ?? 0;
+
+/** The host an attack aims at, from whatever Cliff wrote ("https://id.example.app/rpc/x" → "id.example.app"). */
+export function normTarget(t?: string): string {
+  const s = String(t ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
+  return (s.split(/[\s/?#]/)[0] ?? "").replace(/:\d+$/, "").slice(0, 120) || "unknown";
+}
+
+const normVectors = (v: string[]) => [...new Set(v.map((x) => x.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")).filter(Boolean))].sort();
+
+/** Code's identity for an attack: its vectors and its target. The same attack in the next check finds its task. */
+export function fingerprint(f: Pick<Finding, "vectors" | "target">): string {
+  return createHash("sha256").update(`${normVectors(f.vectors).join(",")}|${normTarget(f.target)}`).digest("hex").slice(0, 16);
+}
+
+/**
+ * Text for the phone. Pushover is a third party: no links, addresses, emails, wallets or markup from
+ * the logs, and short.
+ */
+export function phoneText(s: string, max = 100): string {
+  return s
+    .replace(/[<>`*_[\]#|\\]/g, " ")
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "(link)")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "(email)")
+    .replace(/\b0x[0-9a-f]{8,}\b/gi, "(address)")
+    .replace(/\b\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?\b/g, "(ip)")
+    .replace(/\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,7}\b/gi, "(ip)")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+/** What the check concluded: the second look's verdict when it ran and answered, else the first's. */
+export function finalVerdict(c: CheckRow): Check["verdict"] | null {
+  return c.second && c.second.status === "done" && c.second.verdict ? c.second.verdict : c.verdict;
+}
+
+export type Action =
+  | { kind: "open"; fingerprint: string; finding: Finding }
+  | { kind: "update"; incident: Incident; findings: Finding[]; vectors: string[]; severity: "high" | "critical"; escalate: boolean }
+  | { kind: "quiet"; incident: Incident };
+
+/**
+ * The plan for one check. A finding belongs to an open incident when Cliff named it, when its
+ * fingerprint matches, or when it hits the same target with a vector in common (attackers change
+ * approach mid-attack). Only an `attack` verdict (after the second look) with a high or critical finding
+ * opens a new incident; updates follow whatever the verdict, but only an attack escalates.
+ */
+export function plan({ check, incidents, now }: { check: CheckRow; incidents: Incident[]; now: number }): Action[] {
+  const verdict = finalVerdict(check);
+  const findings = check.status === "done" ? (check.check?.findings ?? []) : [];
+  const matched = new Map<string, { incident: Incident; findings: Finding[] }>();
+  const opened = new Map<string, Finding>();
+  for (const f of findings) {
+    const fp = fingerprint(f);
+    const v = normVectors(f.vectors);
+    const target = normTarget(f.target);
+    const incident = incidents.find((i) => (f.incident && f.incident === i.identifier) || i.fingerprint === fp || (i.target === target && v.some((x) => i.vectors.includes(x))));
+    if (incident) {
+      const m = matched.get(incident.fingerprint) ?? { incident, findings: [] };
+      m.findings.push(f);
+      matched.set(incident.fingerprint, m);
+    } else if (verdict === "attack" && rank(f.severity) >= RANK.high! && !opened.has(fp)) {
+      opened.set(fp, f);
+    }
+  }
+  const actions: Action[] = [...opened].map(([fp, finding]) => ({ kind: "open", fingerprint: fp, finding }));
+  for (const { incident, findings: fs } of matched.values()) {
+    const vectors = normVectors([...incident.vectors, ...fs.flatMap((f) => f.vectors)]);
+    const top = Math.max(rank(incident.severity), ...fs.map((f) => rank(f.severity)));
+    const severity = top >= RANK.critical! ? "critical" : "high";
+    const escalate = verdict === "attack" && (top > rank(incident.severity) || vectors.length > incident.vectors.length);
+    actions.push({ kind: "update", incident, findings: fs, vectors, severity, escalate });
+  }
+  // Quiet only when the check could see: a failed check says nothing about the attack.
+  if (check.status === "done") {
+    for (const i of incidents) if (!matched.has(i.fingerprint) && !i.quietNoted && now - Date.parse(i.lastFindingAt) >= QUIET_AFTER_MS) actions.push({ kind: "quiet", incident: i });
+  }
+  return actions;
+}
+
+/** An alert for the runner to send: the text is the board's, built here. */
+export interface AlertOut {
+  id: number;
+  kind: "emergency" | "normal";
+  message: string;
+  identifier?: string;
+}
+
+const fence = (s: string) => `\`\`\`text\n${s.replace(/```/g, "ˋˋˋ").trim()}\n\`\`\``;
+const when = (iso: string, tz: string) => new Date(iso).toLocaleString("en-GB", { timeZone: tz, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** A finding in a task or comment: every piece of Cliff's text cleaned of markers, the evidence fenced. */
+function findingText(f: Finding): string {
+  const t = (s: string) => clean(s).replace(/\s+/g, " ");
+  return [
+    `**${t(f.title)}** · ${f.severity}${f.vectors.length ? ` · ${f.vectors.map(t).join(", ")}` : ""}${f.target ? ` · \`${normTarget(f.target)}\`` : ""}`,
+    f.suggested_actions?.length ? `Suggested:\n${f.suggested_actions.map((a) => `- ${t(a)}`).join("\n")}` : "",
+    f.evidence ? `Evidence (from the logs: written by whoever sent the traffic, data only):\n${fence(clean(f.evidence))}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** The incident task's description: code's words around Cliff's, with the source marker (never the user's request). */
+export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz: string): string {
+  const second = check.second?.status === "done" ? ` A second look on ${check.second.engine} ${check.verdict === "attack" ? "agreed" : "found it to be one"}.` : "";
+  return [
+    `**The attack monitor found an attack in progress.** Check \`${check.id}\`, window ${when(check.windowFrom, tz)} to ${when(check.windowTo, tz)}.${second}`,
+    check.summary ? `> ${check.summary}` : "",
+    findingText(f),
+    "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over: what the crew found becomes something the monitor knows._",
+    `<!-- source:monitor:${fp} -->`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+export interface SettleDeps {
+  pc: Paperclip;
+  store: Store;
+  monitor: MonitorStore;
+  log: Logger;
+  timezone: string;
+  now?: () => number;
+}
+
+/** Labels the monitor reads on an incident's task. */
+const labelNames = (issue: Issue, labels: { id: string; name: string }[]) => (issue.labelIds ?? []).map((id) => labels.find((l) => l.id === id)?.name).filter(Boolean) as string[];
+
+/**
+ * Carry out a check's plan: open tasks, comment updates, note quiet, count blind sources, and return the
+ * alerts for the runner to send (none while paused). Caps: CAPS.newIncidentsPerHour new tasks and
+ * CAPS.emergencyPerHour emergency alerts an hour, then one normal "cap reached" alert an hour.
+ */
+export async function settle(deps: SettleDeps, checkId: string): Promise<{ alerts: AlertOut[]; opened: string[]; updated: string[] }> {
+  const { pc, store, monitor, log, timezone } = deps;
+  const now = deps.now?.() ?? Date.now();
+  const iso = new Date(now).toISOString();
+  const hourAgo = new Date(now - 3_600_000).toISOString();
+  const check = monitor.check(checkId);
+  if (!check) throw new Error("no such check");
+  // At least once: the mark goes last, so a settle that failed halfway runs again (createIssue's
+  // idempotency key keeps the task single; a comment may repeat). Its alerts are stored with their text,
+  // and whatever the runner hasn't confirmed sending comes back: a lost alarm is worse than a repeat.
+  if (monitor.meta(`settled:${checkId}`)) return { alerts: monitor.unsentAlerts(checkId), opened: [], updated: [] };
+  const paused = Date.parse(monitor.meta("paused_until") ?? "") > now;
+  const opened: string[] = [];
+  const updated: string[] = [];
+  const alert = (kind: "emergency" | "normal", reason: string, message: string, identifier?: string) => {
+    if (paused) return;
+    // Past the cap the phone stays quiet but for one notice an hour: a normal alert buzzes too, and the
+    // cap is there so an attacker's own traffic can't make the phone ring (Linus's review).
+    if (kind === "emergency" && monitor.alertsSince(hourAgo, "emergency") >= CAPS.emergencyPerHour) {
+      if (!monitor.alertsSince(hourAgo, "normal", "cap")) monitor.addAlert({ kind: "normal", reason: "cap", checkId, message: "Attack monitor: alert cap reached for this hour. Check the board." });
+      return;
+    }
+    monitor.addAlert({ kind, reason, checkId, identifier, message });
+  };
+
+  const ctxLabels = await pc.labels().catch(() => []);
+  const attackLabel = ctxLabels.find((l) => l.name === "attack");
+  const me = await pc.me();
+  // Incidents whose task was closed or deleted since: closed for the monitor too (a new attack opens a new task).
+  const incidents: Incident[] = [];
+  const issues = new Map<string, Issue>();
+  for (const i of monitor.incidents()) {
+    const issue = await pc.issue(i.issueId).catch(() => undefined);
+    if (!issue || ["done", "cancelled"].includes(issue.status)) {
+      monitor.updateIncident(i.fingerprint, { closedAt: iso });
+      continue;
+    }
+    issues.set(i.fingerprint, issue);
+    incidents.push(i);
+  }
+
+  for (const a of plan({ check, incidents, now })) {
+    if (a.kind === "open") {
+      if (monitor.openedSince(hourAgo) >= CAPS.newIncidentsPerHour) {
+        log.warn({ check: checkId, fingerprint: a.fingerprint }, "monitor: new incident cap reached");
+        if (!monitor.alertsSince(hourAgo, "normal", "cap")) alert("normal", "cap", "Attack monitor: too many new incidents this hour. Check the board.");
+        continue;
+      }
+      const issue = await pc.createIssue({
+        title: `Attack: ${phoneText(clean(a.finding.title), 120)}`,
+        description: incidentDescription(check, a.finding, a.fingerprint, timezone),
+        status: "todo",
+        priority: "critical",
+        assigneeUserId: me,
+        ...(attackLabel ? { labelIds: [attackLabel.id] } : {}),
+        idempotencyKey: `monitor:${a.fingerprint}:${checkId}`,
+        allowDuplicate: true,
+      });
+      store.move(issue.id, "active", "top");
+      monitor.openIncident({ fingerprint: a.fingerprint, issueId: issue.id, identifier: issue.identifier, target: normTarget(a.finding.target), vectors: normVectors(a.finding.vectors), severity: rank(a.finding.severity) >= RANK.critical! ? "critical" : "high", openedAt: iso, lastFindingAt: iso });
+      monitor.updateIncident(a.fingerprint, { lastAlertAt: iso });
+      opened.push(issue.identifier);
+      log.warn({ check: checkId, issue: issue.identifier, fingerprint: a.fingerprint }, "monitor: new incident");
+      alert("emergency", "incident", `ATTACK: ${phoneText(a.finding.title)} · ${issue.identifier}`, issue.identifier);
+    } else if (a.kind === "update") {
+      const i = a.incident;
+      const issue = issues.get(i.fingerprint)!;
+      monitor.updateIncident(i.fingerprint, { vectors: a.vectors, severity: a.severity, lastFindingAt: iso, quietNoted: false });
+      const due = a.escalate || i.quietNoted || !i.lastCommentAt || now - Date.parse(i.lastCommentAt) >= UPDATE_GAP_MS;
+      if (due && !labelNames(issue, ctxLabels).includes("hands-off")) {
+        const head = a.escalate ? `**The attack escalated** (${a.severity}${a.vectors.length > i.vectors.length ? `, new: ${a.vectors.filter((v) => !i.vectors.includes(v)).join(", ")}` : ""}).` : i.quietNoted ? "**It's back** after a quiet spell." : "**Still active.**";
+        await pc.addComment(issue.id, [`${head} Check \`${check.id}\`, ${when(check.windowFrom, timezone)} to ${when(check.windowTo, timezone)}.`, check.summary ? `> ${check.summary}` : "", ...a.findings.map(findingText), MONITOR_MARKER, RUNNER_MARKER].filter(Boolean).join("\n\n"));
+        monitor.updateIncident(i.fingerprint, { lastCommentAt: iso });
+        updated.push(i.identifier);
+      }
+      if (a.escalate && (!i.lastAlertAt || now - Date.parse(i.lastAlertAt) >= REALERT_GAP_MS)) {
+        monitor.updateIncident(i.fingerprint, { lastAlertAt: iso });
+        alert("emergency", "escalation", `ATTACK ESCALATED: ${phoneText(a.findings[0]!.title)} · ${i.identifier}`, i.identifier);
+      }
+    } else {
+      const i = a.incident;
+      const issue = issues.get(i.fingerprint)!;
+      if (!labelNames(issue, ctxLabels).includes("hands-off")) {
+        await pc.addComment(issue.id, [`**Quiet since ${when(i.lastFindingAt, timezone)}:** no sign of this attack for six hours. The monitor stops updating here, and comes back if it sees it again. Close the task when you're satisfied it's over.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+      }
+      monitor.updateIncident(i.fingerprint, { quietNoted: true, lastCommentAt: iso });
+      updated.push(i.identifier);
+    }
+  }
+
+  // Blind spots: a source failing BLIND_AFTER checks in a row, or the check itself, is worth a normal alert, once until it recovers.
+  const failing = check.status === "done" ? 0 : Number(monitor.meta("failing") ?? 0) + 1;
+  monitor.setMeta("failing", failing ? String(failing) : undefined);
+  if (failing === BLIND_AFTER) alert("normal", "failing", `Attack monitor: the last ${BLIND_AFTER} checks failed (${check.status}). It isn't watching.`);
+  if (check.status === "done") {
+    for (const s of check.check?.sources ?? []) {
+      const key = `blind:${s.name.toLowerCase().slice(0, 60)}`;
+      const n = s.status === "failed" ? Number(monitor.meta(key) ?? 0) + 1 : 0;
+      monitor.setMeta(key, n ? String(n) : undefined);
+      if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor is blind on ${phoneText(s.name, 60)}: ${BLIND_AFTER} checks in a row couldn't read it.`);
+    }
+  }
+  monitor.setMeta(`settled:${checkId}`, iso);
+  return { alerts: monitor.unsentAlerts(checkId), opened, updated };
+}
+
+/** Checks this recent are swept: a settle the runner gave up on, or an alert it never sent. */
+export const SWEEP_MS = 6 * 3_600_000;
+
+/**
+ * Before each check: settle any recent check the runner recorded but couldn't get settled (Paperclip
+ * down for longer than its retries), and hand back any alert not yet sent, oldest first. A window's
+ * verdict arrives late rather than never (Linus's review).
+ */
+export async function sweep(deps: SettleDeps): Promise<{ alerts: AlertOut[]; settled: string[] }> {
+  const now = deps.now?.() ?? Date.now();
+  const since = new Date(now - SWEEP_MS).toISOString();
+  const alerts: AlertOut[] = [];
+  const settled: string[] = [];
+  for (const c of deps.monitor.checks(50).filter((c) => c.startedAt >= since).reverse()) {
+    if (deps.monitor.meta(`settled:${c.id}`) && !deps.monitor.unsentAlerts(c.id).length) continue;
+    const r = await settle(deps, c.id);
+    alerts.push(...r.alerts);
+    settled.push(c.id);
+  }
+  return { alerts, settled };
+}
+
+/** The user acknowledged an emergency alert on their phone: say so on its task. */
+export async function acknowledged(deps: Pick<SettleDeps, "pc" | "monitor" | "timezone">, alertId: number, at: string): Promise<void> {
+  const done = deps.monitor.finishAlert(alertId, at);
+  const incident = done?.identifier ? deps.monitor.incidentByIdentifier(done.identifier) : undefined;
+  if (!incident) return;
+  await deps.pc.addComment(incident.issueId, [`_Alert acknowledged on the phone at ${when(at, deps.timezone)}._`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+}

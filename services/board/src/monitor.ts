@@ -216,6 +216,34 @@ export class MonitorStore {
         last_hit_at TEXT
       );
       CREATE INDEX IF NOT EXISTS monitor_knowledge_status ON monitor_knowledge (status);
+      CREATE TABLE IF NOT EXISTS monitor_incidents (
+        fingerprint     TEXT PRIMARY KEY,
+        issue_id        TEXT NOT NULL,
+        identifier      TEXT NOT NULL,
+        target          TEXT NOT NULL,
+        vectors         TEXT NOT NULL,
+        severity        TEXT NOT NULL,
+        opened_at       TEXT NOT NULL,
+        last_finding_at TEXT NOT NULL,
+        last_comment_at TEXT,
+        last_alert_at   TEXT,
+        quiet_noted     INTEGER NOT NULL DEFAULT 0,
+        closed_at       TEXT
+      );
+      CREATE TABLE IF NOT EXISTS monitor_alerts (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        at          TEXT NOT NULL,
+        kind        TEXT NOT NULL,
+        reason      TEXT NOT NULL,
+        check_id    TEXT,
+        identifier  TEXT,
+        message     TEXT NOT NULL DEFAULT '',
+        sent_at     TEXT,
+        receipt     TEXT,
+        acked_at    TEXT,
+        done        INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS monitor_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
 
@@ -395,10 +423,109 @@ export class MonitorStore {
     return { digest: text, included, omitted, recent, lastWindowTo: last?.window_to ?? null };
   }
 
+  // ---------------------------------------------------------------- incidents and alerts (stage 2b)
+
+  /** Open incidents (their task not closed as far as the monitor knows). */
+  incidents(): Incident[] {
+    return (this.db.prepare("SELECT * FROM monitor_incidents WHERE closed_at IS NULL ORDER BY opened_at").all() as Row[]).map(toIncident);
+  }
+
+  /** Incidents opened since a time, closed ones too: the new-incident cap. */
+  openedSince(since: string): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM monitor_incidents WHERE opened_at >= ?").get(since) as { n: number }).n;
+  }
+
+  incidentByIdentifier(identifier: string): Incident | undefined {
+    const row = this.db.prepare("SELECT * FROM monitor_incidents WHERE identifier = ? ORDER BY opened_at DESC LIMIT 1").get(identifier) as Row | undefined;
+    return row ? toIncident(row) : undefined;
+  }
+
+  openIncident(i: Omit<Incident, "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt">): void {
+    this.db
+      .prepare(
+        `INSERT INTO monitor_incidents (fingerprint, issue_id, identifier, target, vectors, severity, opened_at, last_finding_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(fingerprint) DO UPDATE SET issue_id = excluded.issue_id, identifier = excluded.identifier, target = excluded.target, vectors = excluded.vectors, severity = excluded.severity,
+           opened_at = excluded.opened_at, last_finding_at = excluded.last_finding_at, last_comment_at = NULL, last_alert_at = NULL, quiet_noted = 0, closed_at = NULL`,
+      )
+      .run(i.fingerprint, i.issueId, i.identifier, i.target, JSON.stringify(i.vectors), i.severity, i.openedAt, i.lastFindingAt);
+  }
+
+  updateIncident(fingerprint: string, f: Partial<Pick<Incident, "vectors" | "severity" | "lastFindingAt" | "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt">>): void {
+    const cols: [string, unknown][] = [];
+    if (f.vectors) cols.push(["vectors", JSON.stringify(f.vectors)]);
+    if (f.severity) cols.push(["severity", f.severity]);
+    if (f.lastFindingAt) cols.push(["last_finding_at", f.lastFindingAt]);
+    if (f.lastCommentAt) cols.push(["last_comment_at", f.lastCommentAt]);
+    if (f.lastAlertAt) cols.push(["last_alert_at", f.lastAlertAt]);
+    if (f.quietNoted !== undefined) cols.push(["quiet_noted", f.quietNoted ? 1 : 0]);
+    if (f.closedAt) cols.push(["closed_at", f.closedAt]);
+    if (!cols.length) return;
+    this.db.prepare(`UPDATE monitor_incidents SET ${cols.map(([c]) => `${c} = ?`).join(", ")} WHERE fingerprint = ?`).run(...(cols.map(([, v]) => v) as never[]), fingerprint);
+  }
+
+  /** An alert the runner is to send; its id comes back with the receipt. */
+  addAlert(a: { kind: "emergency" | "normal"; reason: string; message: string; checkId?: string; identifier?: string }): number {
+    return Number(
+      this.db.prepare("INSERT INTO monitor_alerts (at, kind, reason, message, check_id, identifier) VALUES (?, ?, ?, ?, ?, ?)").run(this.iso(), a.kind, a.reason, a.message, a.checkId ?? null, a.identifier ?? null).lastInsertRowid,
+    );
+  }
+
+  /** A check's alerts the runner hasn't confirmed sending: a settle that failed halfway, or a send that did, goes again. */
+  unsentAlerts(checkId: string): { id: number; kind: "emergency" | "normal"; message: string; identifier?: string }[] {
+    return (this.db.prepare("SELECT id, kind, message, identifier FROM monitor_alerts WHERE check_id = ? AND sent_at IS NULL ORDER BY id").all(checkId) as { id: number; kind: "emergency" | "normal"; message: string; identifier: string | null }[]).map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      message: r.message,
+      ...(r.identifier ? { identifier: r.identifier } : {}),
+    }));
+  }
+
+  /** The runner sent it (and Pushover took it). False for an alert that doesn't exist. */
+  markSent(id: number): boolean {
+    return this.db.prepare("UPDATE monitor_alerts SET sent_at = COALESCE(sent_at, ?) WHERE id = ?").run(this.iso(), id).changes > 0;
+  }
+
+  /** Alerts of a kind (or reason) since a time, for the caps. */
+  alertsSince(since: string, kind?: "emergency" | "normal", reason?: string): number {
+    return (
+      this.db.prepare(`SELECT COUNT(*) AS n FROM monitor_alerts WHERE at >= ?${kind ? " AND kind = ?" : ""}${reason ? " AND reason = ?" : ""}`).get(since, ...(kind ? [kind] : []), ...(reason ? [reason] : [])) as { n: number }
+    ).n;
+  }
+
+  setReceipt(id: number, receipt: string): boolean {
+    return this.db.prepare("UPDATE monitor_alerts SET receipt = ?, sent_at = COALESCE(sent_at, ?) WHERE id = ?").run(receipt, this.iso(), id).changes > 0;
+  }
+
+  /** Emergency alerts still waiting for an acknowledgement. */
+  pendingReceipts(): { id: number; receipt: string; identifier: string | null; at: string }[] {
+    return this.db.prepare("SELECT id, receipt, identifier, at FROM monitor_alerts WHERE receipt IS NOT NULL AND done = 0").all() as { id: number; receipt: string; identifier: string | null; at: string }[];
+  }
+
+  finishAlert(id: number, ackedAt?: string): { identifier: string | null } | undefined {
+    const row = this.db.prepare("SELECT identifier, done FROM monitor_alerts WHERE id = ?").get(id) as { identifier: string | null; done: number } | undefined;
+    if (!row || row.done) return undefined;
+    this.db.prepare("UPDATE monitor_alerts SET done = 1, acked_at = ? WHERE id = ?").run(ackedAt ?? null, id);
+    return { identifier: row.identifier };
+  }
+
+  meta(key: string): string | undefined {
+    return (this.db.prepare("SELECT value FROM monitor_meta WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+  }
+
+  setMeta(key: string, value: string | undefined): void {
+    if (value === undefined) this.db.prepare("DELETE FROM monitor_meta WHERE key = ?").run(key);
+    else this.db.prepare("INSERT INTO monitor_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
   private prune(): void {
     const cutoff = new Date(this.now() - RETENTION_DAYS * 86_400_000).toISOString();
     this.db.prepare("DELETE FROM monitor_checks WHERE started_at < ?").run(cutoff);
+    // Settled markers hold their time; finished alerts go with their checks.
+    this.db.prepare("DELETE FROM monitor_meta WHERE key LIKE 'settled:%' AND value < ?").run(cutoff);
+    // An emergency expires on Pushover's side within the hour: anything this old is history, acknowledged or not.
+    this.db.prepare("DELETE FROM monitor_alerts WHERE at < ?").run(cutoff);
   }
+
 }
 
 const SEVERITY_WEIGHT: Record<string, number> = { critical: 3, high: 2, low: 1 };
@@ -441,6 +568,39 @@ export function digest(entries: KnowledgeEntry[], now = Date.now(), budget = DIG
     return items.length ? `### ${KIND_TITLE[k]}\n${items.map(line).join("\n")}` : "";
   }).filter(Boolean);
   return { text: sections.join("\n\n"), included: chosen.length, omitted: entries.length - chosen.length };
+}
+
+export interface Incident {
+  /** Code's, never Cliff's: the attack's vectors and target (`fingerprint` in monitoralerts.ts). */
+  fingerprint: string;
+  issueId: string;
+  identifier: string;
+  target: string;
+  vectors: string[];
+  severity: "high" | "critical";
+  openedAt: string;
+  lastFindingAt: string;
+  lastCommentAt: string | null;
+  lastAlertAt: string | null;
+  quietNoted: boolean;
+  closedAt: string | null;
+}
+
+function toIncident(r: Row): Incident {
+  return {
+    fingerprint: r.fingerprint as string,
+    issueId: r.issue_id as string,
+    identifier: r.identifier as string,
+    target: r.target as string,
+    vectors: JSON.parse(r.vectors as string),
+    severity: r.severity as Incident["severity"],
+    openedAt: r.opened_at as string,
+    lastFindingAt: r.last_finding_at as string,
+    lastCommentAt: (r.last_comment_at as string | null) ?? null,
+    lastAlertAt: (r.last_alert_at as string | null) ?? null,
+    quietNoted: Boolean(r.quiet_noted),
+    closedAt: (r.closed_at as string | null) ?? null,
+  };
 }
 
 function toEntry(r: Row): KnowledgeEntry {
