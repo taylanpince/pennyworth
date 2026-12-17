@@ -237,6 +237,8 @@ export class MonitorStore {
         reason      TEXT NOT NULL,
         check_id    TEXT,
         identifier  TEXT,
+        message     TEXT NOT NULL DEFAULT '',
+        sent_at     TEXT,
         receipt     TEXT,
         acked_at    TEXT,
         done        INTEGER NOT NULL DEFAULT 0
@@ -462,8 +464,25 @@ export class MonitorStore {
   }
 
   /** An alert the runner is to send; its id comes back with the receipt. */
-  addAlert(a: { kind: "emergency" | "normal"; reason: string; checkId?: string; identifier?: string }): number {
-    return Number(this.db.prepare("INSERT INTO monitor_alerts (at, kind, reason, check_id, identifier) VALUES (?, ?, ?, ?, ?)").run(this.iso(), a.kind, a.reason, a.checkId ?? null, a.identifier ?? null).lastInsertRowid);
+  addAlert(a: { kind: "emergency" | "normal"; reason: string; message: string; checkId?: string; identifier?: string }): number {
+    return Number(
+      this.db.prepare("INSERT INTO monitor_alerts (at, kind, reason, message, check_id, identifier) VALUES (?, ?, ?, ?, ?, ?)").run(this.iso(), a.kind, a.reason, a.message, a.checkId ?? null, a.identifier ?? null).lastInsertRowid,
+    );
+  }
+
+  /** A check's alerts the runner hasn't confirmed sending: a settle that failed halfway, or a send that did, goes again. */
+  unsentAlerts(checkId: string): { id: number; kind: "emergency" | "normal"; message: string; identifier?: string }[] {
+    return (this.db.prepare("SELECT id, kind, message, identifier FROM monitor_alerts WHERE check_id = ? AND sent_at IS NULL ORDER BY id").all(checkId) as { id: number; kind: "emergency" | "normal"; message: string; identifier: string | null }[]).map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      message: r.message,
+      ...(r.identifier ? { identifier: r.identifier } : {}),
+    }));
+  }
+
+  /** The runner sent it (and Pushover took it). False for an alert that doesn't exist. */
+  markSent(id: number): boolean {
+    return this.db.prepare("UPDATE monitor_alerts SET sent_at = COALESCE(sent_at, ?) WHERE id = ?").run(this.iso(), id).changes > 0;
   }
 
   /** Alerts of a kind (or reason) since a time, for the caps. */
@@ -473,8 +492,8 @@ export class MonitorStore {
     ).n;
   }
 
-  setReceipt(id: number, receipt: string): void {
-    this.db.prepare("UPDATE monitor_alerts SET receipt = ? WHERE id = ?").run(receipt, id);
+  setReceipt(id: number, receipt: string): boolean {
+    return this.db.prepare("UPDATE monitor_alerts SET receipt = ?, sent_at = COALESCE(sent_at, ?) WHERE id = ?").run(receipt, this.iso(), id).changes > 0;
   }
 
   /** Emergency alerts still waiting for an acknowledgement. */
@@ -501,7 +520,11 @@ export class MonitorStore {
   private prune(): void {
     const cutoff = new Date(this.now() - RETENTION_DAYS * 86_400_000).toISOString();
     this.db.prepare("DELETE FROM monitor_checks WHERE started_at < ?").run(cutoff);
+    // Settled markers hold their time; finished alerts go with their checks.
+    this.db.prepare("DELETE FROM monitor_meta WHERE key LIKE 'settled:%' AND value < ?").run(cutoff);
+    this.db.prepare("DELETE FROM monitor_alerts WHERE at < ? AND (done = 1 OR receipt IS NULL)").run(cutoff);
   }
+
 }
 
 const SEVERITY_WEIGHT: Record<string, number> = { critical: 3, high: 2, low: 1 };

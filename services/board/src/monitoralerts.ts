@@ -132,7 +132,7 @@ function findingText(f: Finding): string {
 
 /** The incident task's description: code's words around Cliff's, with the source marker (never the user's request). */
 export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz: string): string {
-  const second = check.second?.status === "done" ? ` A second look on ${check.second.engine} agreed: ${check.second.verdict}.` : "";
+  const second = check.second?.status === "done" ? ` A second look on ${check.second.engine} ${check.verdict === "attack" ? "agreed" : "found it to be one"}.` : "";
   return [
     `**The attack monitor found an attack in progress.** Check \`${check.id}\`, window ${when(check.windowFrom, tz)} to ${when(check.windowTo, tz)}.${second}`,
     check.summary ? `> ${check.summary}` : "",
@@ -168,20 +168,21 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   const hourAgo = new Date(now - 3_600_000).toISOString();
   const check = monitor.check(checkId);
   if (!check) throw new Error("no such check");
-  if (monitor.meta(`settled:${checkId}`)) return { alerts: [], opened: [], updated: [] };
-  monitor.setMeta(`settled:${checkId}`, iso);
+  // At least once: the mark goes last, so a settle that failed halfway runs again (createIssue's
+  // idempotency key keeps the task single; a comment may repeat). Its alerts are stored with their text,
+  // and whatever the runner hasn't confirmed sending comes back: a lost alarm is worse than a repeat.
+  if (monitor.meta(`settled:${checkId}`)) return { alerts: monitor.unsentAlerts(checkId), opened: [], updated: [] };
   const paused = Date.parse(monitor.meta("paused_until") ?? "") > now;
-  const alerts: AlertOut[] = [];
   const opened: string[] = [];
   const updated: string[] = [];
   const alert = (kind: "emergency" | "normal", reason: string, message: string, identifier?: string) => {
     if (paused) return;
     if (kind === "emergency" && monitor.alertsSince(hourAgo, "emergency") >= CAPS.emergencyPerHour) {
-      if (!monitor.alertsSince(hourAgo, "normal", "cap")) alerts.push({ id: monitor.addAlert({ kind: "normal", reason: "cap", checkId }), kind: "normal", message: "Attack monitor: alert cap reached for this hour. Check the board." });
+      if (!monitor.alertsSince(hourAgo, "normal", "cap")) monitor.addAlert({ kind: "normal", reason: "cap", checkId, message: "Attack monitor: alert cap reached for this hour. Check the board." });
       kind = "normal";
       reason = `${reason}-capped`;
     }
-    alerts.push({ id: monitor.addAlert({ kind, reason, checkId, identifier }), kind, message, ...(identifier ? { identifier } : {}) });
+    monitor.addAlert({ kind, reason, checkId, identifier, message });
   };
 
   const ctxLabels = await pc.labels().catch(() => []);
@@ -261,7 +262,8 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
       if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor is blind on ${phoneText(s.name, 60)}: ${BLIND_AFTER} checks in a row couldn't read it.`);
     }
   }
-  return { alerts, opened, updated };
+  monitor.setMeta(`settled:${checkId}`, iso);
+  return { alerts: monitor.unsentAlerts(checkId), opened, updated };
 }
 
 /** The user acknowledged an emergency alert on their phone: say so on its task. */

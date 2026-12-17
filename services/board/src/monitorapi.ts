@@ -70,7 +70,19 @@ export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { mon
     {
       method: "POST",
       path: /^\/internal\/runner\/monitor\/alerts\/(\d{1,9})\/receipt$/,
-      handle: async (m, body) => (monitor.setReceipt(Number(m[1]), parse(Receipt, body).receipt), { ok: true }),
+      handle: async (m, body) => {
+        if (!monitor.setReceipt(Number(m[1]), parse(Receipt, body).receipt)) throw fail(404, "no such alert");
+        return { ok: true };
+      },
+    },
+    {
+      // A normal alert Pushover took: it won't come back from a repeated settle.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/alerts\/(\d{1,9})\/sent$/,
+      handle: async (m) => {
+        if (!monitor.markSent(Number(m[1]))) throw fail(404, "no such alert");
+        return { ok: true };
+      },
     },
     {
       // Acknowledged on the phone (or expired): the incident's task says when.
