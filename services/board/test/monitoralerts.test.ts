@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { MonitorStore, type CheckReport } from "../src/monitor.js";
-import { CAPS, fingerprint, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, settle } from "../src/monitoralerts.js";
+import { CAPS, fingerprint, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, settle, sweep } from "../src/monitoralerts.js";
 import { Store } from "../src/store.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
 
@@ -193,6 +193,29 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     monitor.setReceipt(first.alerts[0]!.id, "r".repeat(30));
     expect(await again()).toEqual({ alerts: [], opened: [], updated: [] });
     expect(monitor.markSent(999)).toBe(false);
+  });
+
+  it("sweeps a check the runner couldn't get settled, and alerts that didn't go, before the next check", async () => {
+    const h = harness();
+    const { monitor, store } = h;
+    const { pc } = fakePc();
+    const deps = { pc, store, monitor, log: pino({ level: "silent" }), timezone: "UTC", now: () => T0 + 60_000 };
+    monitor.recordCheck({ id: "chk-unsettled-1", startedAt: new Date(T0).toISOString(), finishedAt: new Date(T0).toISOString(), windowFrom: new Date(T0 - 60_000).toISOString(), windowTo: new Date(T0).toISOString(), status: "done", engine: "codex", check: check("attack", [finding()]) });
+    const first = await sweep(deps);
+    expect(first.settled).toEqual(["chk-unsettled-1"]);
+    expect(first.alerts.map((a) => a.kind)).toEqual(["emergency"]);
+    // Not sent yet: the next sweep hands it back; once sent, nothing.
+    expect((await sweep(deps)).alerts).toEqual(first.alerts);
+    monitor.markSent(first.alerts[0]!.id);
+    expect(await sweep(deps)).toEqual({ alerts: [], settled: [] });
+  });
+
+  it("stays off the phone past the emergency cap, but for one notice (Linus's review)", async () => {
+    const h = harness();
+    for (let i = 0; i < CAPS.emergencyPerHour; i++) h.monitor.addAlert({ kind: "emergency", reason: "escalation", message: "x" });
+    const r = await h.run(check("attack", [finding()]));
+    expect(r.opened).toEqual(["PEN-101"]);
+    expect(r.alerts.map((a) => a.message)).toEqual(["Attack monitor: alert cap reached for this hour. Check the board."]);
   });
 
   it("doesn't lose the alarm when settling fails halfway (Linus's review)", async () => {

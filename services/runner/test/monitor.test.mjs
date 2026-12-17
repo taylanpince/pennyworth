@@ -23,6 +23,7 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
       return { digest: "### Signatures\n- **K-1** [high] OTP brute force on CompleteAuth", included: 1, omitted: 3, recent: [{ at: "2026-12-17T11:30:00Z", verdict: "quiet", status: "done", summary: "Quiet." }], lastWindowTo: "2026-12-17T11:30:00Z" };
     },
     post: async (path, body) => {
+      if (path === "/internal/runner/monitor/sweep") return { alerts: [], settled: [] };
       posts.push({ path, body });
       if (path.endsWith("/second")) return { id: "x", second: { verdict: body.check?.verdict ?? null, status: body.status } };
       if (path.endsWith("/settle")) return { alerts, opened: alerts.map((a) => a.identifier).filter(Boolean), updated: [] };
@@ -199,6 +200,18 @@ describe("the attack monitor's check (D-107)", () => {
     await runCheck(deps);
     assert.equal(posts.filter((p) => p.path.endsWith("/settle")).length, 1);
     assert.deepEqual(posts.at(-1), { path: "/internal/runner/monitor/alerts/5/sent", body: {} });
+  });
+
+  it("sends what the board's sweep hands back before the check", async () => {
+    const { deps, dir } = harness();
+    deps.cfg.secretsDir = dir;
+    writeFileSync(join(dir, "pushover.json"), JSON.stringify({ user: "u".repeat(30), token: "a".repeat(30) }));
+    const sent = [];
+    deps.fetchImpl = async (_u, init) => (sent.push(Object.fromEntries(init.body).message), Response.json({ status: 1, receipt: "r".repeat(30) }));
+    const post = deps.board.post;
+    deps.board.post = async (path, body) => (path.endsWith("/sweep") ? { alerts: [{ id: 9, kind: "emergency", message: "ATTACK: late · PEN-8", identifier: "PEN-8" }], settled: ["chk-x"] } : post(path, body));
+    await runCheck(deps);
+    assert.deepEqual(sent, ["ATTACK: late · PEN-8"]);
   });
 
   it("sends nothing, and says so, without Pushover credentials", async () => {

@@ -522,7 +522,8 @@ export class MonitorStore {
     this.db.prepare("DELETE FROM monitor_checks WHERE started_at < ?").run(cutoff);
     // Settled markers hold their time; finished alerts go with their checks.
     this.db.prepare("DELETE FROM monitor_meta WHERE key LIKE 'settled:%' AND value < ?").run(cutoff);
-    this.db.prepare("DELETE FROM monitor_alerts WHERE at < ? AND (done = 1 OR receipt IS NULL)").run(cutoff);
+    // An emergency expires on Pushover's side within the hour: anything this old is history, acknowledged or not.
+    this.db.prepare("DELETE FROM monitor_alerts WHERE at < ?").run(cutoff);
   }
 
 }

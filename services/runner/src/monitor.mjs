@@ -134,6 +134,9 @@ Write two files, then reply with one line: the verdict and the summary.
  */
 export async function runCheck(deps, m = monitorConfig(deps.cfg.monitor)) {
   const { board, log } = deps;
+  // A check the board couldn't settle last time (or an alert that didn't go) goes first: late, never lost.
+  const swept = await board.post("/internal/runner/monitor/sweep", {}).catch((err) => (log("monitor sweep failed", { err: String(err.message ?? err).slice(0, 200) }), { alerts: [] }));
+  await sendAlerts(deps, swept.alerts ?? []);
   const now = deps.now?.() ?? Date.now();
   const context = await board.get("/internal/runner/monitor/context");
   const window = checkWindow(context.lastWindowTo, now, m.intervalMinutes);

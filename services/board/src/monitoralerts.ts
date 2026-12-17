@@ -177,10 +177,11 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   const updated: string[] = [];
   const alert = (kind: "emergency" | "normal", reason: string, message: string, identifier?: string) => {
     if (paused) return;
+    // Past the cap the phone stays quiet but for one notice an hour: a normal alert buzzes too, and the
+    // cap is there so an attacker's own traffic can't make the phone ring (Linus's review).
     if (kind === "emergency" && monitor.alertsSince(hourAgo, "emergency") >= CAPS.emergencyPerHour) {
       if (!monitor.alertsSince(hourAgo, "normal", "cap")) monitor.addAlert({ kind: "normal", reason: "cap", checkId, message: "Attack monitor: alert cap reached for this hour. Check the board." });
-      kind = "normal";
-      reason = `${reason}-capped`;
+      return;
     }
     monitor.addAlert({ kind, reason, checkId, identifier, message });
   };
@@ -264,6 +265,28 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   }
   monitor.setMeta(`settled:${checkId}`, iso);
   return { alerts: monitor.unsentAlerts(checkId), opened, updated };
+}
+
+/** Checks this recent are swept: a settle the runner gave up on, or an alert it never sent. */
+export const SWEEP_MS = 6 * 3_600_000;
+
+/**
+ * Before each check: settle any recent check the runner recorded but couldn't get settled (Paperclip
+ * down for longer than its retries), and hand back any alert not yet sent, oldest first. A window's
+ * verdict arrives late rather than never (Linus's review).
+ */
+export async function sweep(deps: SettleDeps): Promise<{ alerts: AlertOut[]; settled: string[] }> {
+  const now = deps.now?.() ?? Date.now();
+  const since = new Date(now - SWEEP_MS).toISOString();
+  const alerts: AlertOut[] = [];
+  const settled: string[] = [];
+  for (const c of deps.monitor.checks(50).filter((c) => c.startedAt >= since).reverse()) {
+    if (deps.monitor.meta(`settled:${c.id}`) && !deps.monitor.unsentAlerts(c.id).length) continue;
+    const r = await settle(deps, c.id);
+    alerts.push(...r.alerts);
+    settled.push(c.id);
+  }
+  return { alerts, settled };
 }
 
 /** The user acknowledged an emergency alert on their phone: say so on its task. */

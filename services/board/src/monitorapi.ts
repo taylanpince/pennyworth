@@ -4,7 +4,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { BadRequest } from "./board.js";
 import { CheckReportSchema, KNOWLEDGE_KINDS, KnowledgeNotFound, SecondLookSchema, type MonitorStore } from "./monitor.js";
-import { acknowledged, settle } from "./monitoralerts.js";
+import { acknowledged, settle, sweep } from "./monitoralerts.js";
 import type { Paperclip } from "./paperclip.js";
 import type { Store } from "./store.js";
 
@@ -64,6 +64,16 @@ export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { mon
         if (!monitor.check(m[1]!)) throw fail(404, "no such check");
         const out = await settle({ pc, store, monitor, log, timezone }, m[1]!);
         if (out.opened.length || out.alerts.length) log.warn({ check: m[1], opened: out.opened, updated: out.updated, alerts: out.alerts.map((a) => a.kind) }, "monitor settled");
+        return out;
+      },
+    },
+    {
+      // Before each check: recent checks left unsettled, and alerts never sent.
+      method: "POST",
+      path: /^\/internal\/runner\/monitor\/sweep$/,
+      handle: async () => {
+        const out = await sweep({ pc, store, monitor, log, timezone });
+        if (out.settled.length) log.warn({ settled: out.settled, alerts: out.alerts.length }, "monitor: swept checks left unsettled");
         return out;
       },
     },
