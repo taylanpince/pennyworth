@@ -253,6 +253,10 @@ describe("sign-ins from Settings (D-66)", () => {
     await r.handle({ session: id, kind: "input", text: "x".repeat(30) });
     await tick();
     assert.match(reports.at(-1).prompt.label, /app token/);
+    // A mistyped token asks for the token again, with the key kept (Linus's review).
+    await r.handle({ session: id, kind: "input", text: "short" });
+    await tick();
+    assert.match(reports.at(-1).prompt.label, /app token/);
     await r.handle({ session: id, kind: "input", text: "a".repeat(30) });
     await tick();
     assert.match(reports.at(-1).message, /user key is invalid\. Start with the user key again/);

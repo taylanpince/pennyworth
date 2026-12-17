@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * Sign-ins the runner makes on the laptop, driven from Settings (D-66). The runner runs each tool's
+ * Sign-ins the runner makes on the server, driven from Settings (D-66). The runner runs each tool's
  * own browserless login (gcloud, aws sso, gh, codex, claude setup-token) and reports what to show:
  * a link, a one-time code, a prompt for something to paste. The board relays that to the page and
  * the user's answer back. What the user types reaches the runner once and is never kept or logged;
@@ -80,7 +80,7 @@ export class SignIns {
     const old = this.get(provider);
     if (old && !FINISHED.includes(old.status)) this.cancel(provider);
     const at = now.toISOString();
-    const s: SignInSession = { id: this.newId(), provider, status: "starting", message: "Waiting for the runner on the laptop…", startedAt: at, updatedAt: at };
+    const s: SignInSession = { id: this.newId(), provider, status: "starting", message: "Waiting for the runner on the server…", startedAt: at, updatedAt: at };
     this.sessions.set(provider, s);
     this.push({ session: s.id, kind: "start", provider });
     return s;

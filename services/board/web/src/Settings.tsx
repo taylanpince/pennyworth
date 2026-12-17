@@ -62,6 +62,8 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
   const serverAt = data && serverCheckedAt(data);
   // What's broken first, open; everything else by purpose, one line each.
   const attention = list.filter((c) => c.state === "attention" || c.state === "off");
+  // A card is in one place: needing you, or with the others of its kind.
+  const settled = (c: Connection) => !attention.includes(c);
   const card = (c: Connection, open = false) => <ConnectionCard key={c.id} c={c} canConnect={canConnect} bannerHidden={Boolean(data?.hiddenBanners?.[c.id])} onChange={() => void load()} defaultOpen={open} />;
   const nav = [
     ...(attention.length ? [{ id: "attention", title: `Needs attention (${attention.length})` }] : []),
@@ -126,11 +128,11 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
           <section id="settings-monitor" className="settings-section" aria-labelledby="settings-monitor-title">
             <h2 id="settings-monitor-title">Attack monitor</h2>
             <p className="settings-note">Cliff checks Cloudflare, AWS, Google Cloud and Grafana every 30 minutes once it's on under Automation. An attack opens an Urgent task and wakes your phone.</p>
-            <MonitorSettings pushover={list.find((c) => c.id === "pushover")} card={card} />
+            <MonitorSettings pushover={list.find((c) => c.id === "pushover" && settled(c))} card={card} />
           </section>
           {data &&
             CONNECTION_SECTIONS.map((x) => {
-              const cards = list.filter((c) => c.section === x.id);
+              const cards = list.filter((c) => c.section === x.id && settled(c));
               return cards.length ? (
                 <section key={x.id} id={`settings-${x.id}`} className="settings-section" aria-labelledby={`settings-${x.id}-title`}>
                   <h2 id={`settings-${x.id}-title`}>{x.title}</h2>
@@ -161,8 +163,13 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
   const [status, setStatus] = useState<MonitorStatus>();
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState("");
-  const load = useCallback(() => api.monitorStatus().then(setStatus, () => undefined), []);
-  useEffect(() => void load(), [load]);
+  const live = useRef(true);
+  const load = useCallback(() => api.monitorStatus().then((s) => live.current && setStatus(s), () => undefined), []);
+  useEffect(() => {
+    live.current = true;
+    void load();
+    return () => void (live.current = false);
+  }, [load]);
   const paused = status?.pausedUntil && Date.parse(status.pausedUntil) > Date.now();
   async function pause(hours: number) {
     setBusy(true);
@@ -177,8 +184,9 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
     setTest("Sending…");
     try {
       await api.startSignIn("pushover-test");
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 20 && live.current; i++) {
         await new Promise((r) => setTimeout(r, 1_500));
+        if (!live.current) return;
         const { session } = await api.signIn("pushover-test");
         if (session && (session.status === "done" || session.status === "failed")) return setTest(session.message ?? (session.status === "done" ? "Sent." : "It didn't go."));
       }

@@ -237,7 +237,9 @@ export function drivers(cfg, deps = {}) {
         try {
           await validatePushover(creds, fetchImpl);
         } catch (err) {
+          // Pushover refused the pair: start over from the user key.
           s.user = undefined;
+          s.prompt = undefined;
           throw new Error(`${err.message}. Start with the user key again.`);
         }
         writeSecret(pushoverFile, JSON.stringify(creds));
@@ -345,7 +347,8 @@ export class SignInRunner {
       // A driver may ask for something more (Pushover: the key, then the token); an error asks again from the start.
       return s.d.onInput(text, s).then(
         (r) => (r && typeof r === "object" && r.prompt ? ((s.prompt = r.prompt), this.send(s, { status: "waiting", prompt: r.prompt, message: undefined })) : this.stop(s, "done", r)),
-        (err) => ((s.prompt = undefined), this.send(s, { status: "waiting", prompt: s.d.prompt, message: String(err.message ?? err).slice(0, 300) })),
+        // The question being answered is asked again (a mistyped token re-asks for the token, not the key).
+        (err) => this.send(s, { status: "waiting", prompt: s.prompt ?? s.d.prompt, message: String(err.message ?? err).slice(0, 300) }),
       );
     }
     if (!s.child || !s.d.input) return;
