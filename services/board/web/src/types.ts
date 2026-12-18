@@ -505,6 +505,43 @@ export interface MonitorStatus {
   incidents: { fingerprint: string; identifier: string; target: string; vectors: string[]; severity: string; openedAt: string; lastFindingAt: string; quietNoted: boolean }[];
 }
 
+/** One of Cliff's checks (services/board/src/monitor.ts CheckRow). */
+export interface MonitorCheck {
+  id: string;
+  startedAt: string;
+  finishedAt: string;
+  windowFrom: string;
+  windowTo: string;
+  status: "done" | "invalid" | "failed" | "timeout";
+  verdict: "quiet" | "notable" | "attack" | null;
+  summary: string | null;
+  check: {
+    sources: { name: string; status: "ok" | "partial" | "failed"; detail?: string }[];
+    findings: { title: string; severity: string; vectors: string[]; target?: string; incident?: string | null; evidence?: string; suggested_actions?: string[] }[];
+  } | null;
+  error: string | null;
+  engine: string;
+  model: string | null;
+  second: { engine: string; model: string | null; status: string; verdict: "quiet" | "notable" | "attack" | null; summary: string | null; error: string | null } | null;
+  learned: { applied: string[]; proposed: string[]; dropped: number };
+}
+
+/** What Cliff has learned (services/board/src/monitor.ts KnowledgeEntry). */
+export interface MonitorKnowledge {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  severity: string | null;
+  status: "active" | "proposed" | "rejected" | "retired";
+  source: string;
+  supersedes: string | null;
+  why: string | null;
+  createdAt: string;
+  hits: number;
+  lastHitAt: string | null;
+}
+
 /** A sign-in the runner is making on the server for Settings (services/board/src/signins.ts). */
 export interface SignInSession {
   id: string;

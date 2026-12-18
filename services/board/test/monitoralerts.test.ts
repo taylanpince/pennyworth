@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { MonitorStore, type CheckReport } from "../src/monitor.js";
 import { CAPS, fingerprint, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, settle, sweep } from "../src/monitoralerts.js";
 import { Store } from "../src/store.js";
+import { UNTIL_RESUMED } from "../src/monitorapi.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
 
 const T0 = Date.parse("2026-12-17T12:00:00Z");
@@ -163,6 +164,15 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     const r2 = await h.run(check("attack", Array.from({ length: 5 }, (_, i) => finding({ target: `other${i}.example.app` }))));
     expect(r2.opened).toEqual([]);
     expect(r2.alerts).toEqual([]);
+  });
+
+  it("stays off the phone until resumed, however long that is", async () => {
+    const h = harness();
+    h.monitor.setMeta("paused_until", UNTIL_RESUMED);
+    h.advance(400 * 86_400_000);
+    const r = await h.run(check("attack", [finding()]));
+    expect(r.opened).toHaveLength(1);
+    expect(r.alerts).toEqual([]);
   });
 
   it("stays off the phone while paused, but still opens the task", async () => {

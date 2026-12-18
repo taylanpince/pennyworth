@@ -31,7 +31,10 @@ const Entry = z
 
 const Receipt = z.object({ receipt: z.string().regex(/^[A-Za-z0-9]{10,64}$/) }).strict();
 const Done = z.object({ acknowledgedAt: z.iso.datetime().optional() }).strict();
-const Pause = z.object({ hours: z.number().min(0).max(48) }).strict();
+/** Hours (0 resumes), or until the user resumes them. */
+const Pause = z.union([z.object({ hours: z.number().min(0).max(48) }).strict(), z.object({ untilResumed: z.literal(true) }).strict()]);
+/** Paused until the user resumes: a date no check reaches. */
+export const UNTIL_RESUMED = "9999-12-31T23:59:59.000Z";
 
 export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { monitor: MonitorStore; pc: Paperclip; store: Store; timezone: string; log: Logger; fail: (status: number, message: string) => Error }) {
   const internal: Route[] = [
@@ -145,12 +148,12 @@ export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { mon
       handle: async () => ({ pausedUntil: monitor.meta("paused_until") ?? null, incidents: monitor.incidents() }),
     },
     {
-      // Pause the phone for a while (checks and tasks go on); 0 resumes.
+      // Pause the phone for a while, or until resumed (checks and tasks go on); 0 hours resumes.
       method: "POST",
       path: /^\/api\/monitor\/pause$/,
       handle: async (_m, body) => {
-        const { hours } = parse(Pause, body);
-        monitor.setMeta("paused_until", hours ? new Date(Date.now() + hours * 3_600_000).toISOString() : undefined);
+        const p = parse(Pause, body);
+        monitor.setMeta("paused_until", "untilResumed" in p ? UNTIL_RESUMED : p.hours ? new Date(Date.now() + p.hours * 3_600_000).toISOString() : undefined);
         return { pausedUntil: monitor.meta("paused_until") ?? null };
       },
     },

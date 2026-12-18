@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CrewView } from "./Agents";
 import { MemoryView, useMemoryPending } from "./Memory";
 import { StatsView } from "./Stats";
+import { WatchView } from "./Watch";
 import { PairRequired, api, type Session } from "./api";
 import { BackupBanner, CardView, BuildkiteBanner, ClickHouseBanner, CloudflareBanner, ExecutorPicker, GleanBanner, GoogleBanner, GrafanaBanner, Hideable, JiraBanner, PhoneIcon, bannerSince, PlusIcon, SortableCard, TelegramBanner, googleBannerKey, memberIssue } from "./components";
 import { CrewPicker, Drawer } from "./Drawer";
@@ -116,12 +117,12 @@ function useMedia(query: string) {
   return on;
 }
 
-type View = "board" | "agents" | "memory" | "stats";
+type View = "board" | "agents" | "memory" | "stats" | "watch";
 const VIEW_KEY = "pennyworth.view";
 const savedView = (): View => {
   try {
     const v = localStorage.getItem(VIEW_KEY);
-    return v === "agents" || v === "memory" || v === "stats" ? v : "board";
+    return v === "agents" || v === "memory" || v === "stats" || v === "watch" ? v : "board";
   } catch {
     return "board";
   }
@@ -147,7 +148,8 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("active");
-  const [view, setViewState] = useState<View>(savedView);
+  // #/watch opens the attack monitor's view (a link from Settings or a bookmark); otherwise the last one used.
+  const [view, setViewState] = useState<View>(() => (location.hash === "#/watch" ? "watch" : savedView()));
   const setView = useCallback((v: View) => {
     setViewState(v);
     try {
@@ -579,6 +581,9 @@ export function App() {
       <button className={view === "stats" ? "on" : ""} aria-current={view === "stats" ? "page" : undefined} onClick={() => setView("stats")} title="What the agents cost and do, over time">
         Stats
       </button>
+      <button className={view === "watch" ? "on" : ""} aria-current={view === "watch" ? "page" : undefined} onClick={() => setView("watch")} title="The attack monitor: every check, open incidents and what Cliff has learned">
+        Watch
+      </button>
     </nav>
   );
 
@@ -696,6 +701,7 @@ export function App() {
       {view === "agents" && <CrewView query={query} crew={board.assignees} onPairing={() => setNeedsPairing(true)} />}
       {view === "memory" && <MemoryView query={query} onPairing={() => setNeedsPairing(true)} onChanged={() => setMemoryChanged((n) => n + 1)} />}
       {view === "stats" && <StatsView onPairing={() => setNeedsPairing(true)} />}
+      {view === "watch" && <WatchView onPairing={() => setNeedsPairing(true)} />}
       <main className="columns" hidden={view !== "board"}>
         <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={() => (setActiveId(null), (dragFrom.current = null), void refresh(true))}>
           {visibleBuckets.map((b) => (
