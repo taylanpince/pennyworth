@@ -160,6 +160,17 @@ while IFS=$'\t' read -r c mounts ports privileged secopt capdrop netmode; do
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "buildkite-mcp: only its own token directory mounted" || fail "buildkite-mcp has unexpected mounts: $mounts"
       ;;
+    *incidentio-mcp*)
+      # Loopback only, for the runner's Engineer jobs and the attack monitor (D-109); bearer token required.
+      [ "$ports" = '{"8096/tcp":[{"HostIp":"127.0.0.1","HostPort":"3132"}]}' ] \
+        && pass "incidentio-mcp: published on 127.0.0.1:3132 only" || fail "incidentio-mcp ports are not loopback 3132 only"
+      if [ -n "$live" ]; then
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3132/mcp)" = "401" ] \
+          && pass "incidentio-mcp: loopback endpoint requires the token" || fail "incidentio-mcp: loopback endpoint answers without the token"
+      fi
+      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
+        && pass "incidentio-mcp: only its own token directory mounted" || fail "incidentio-mcp has unexpected mounts: $mounts"
+      ;;
     *jira-mcp*)
       # Loopback only, for the runner's Engineer jobs: /mcp/read with its own token, reads only (D-51, D-69).
       [ "$ports" = '{"8092/tcp":[{"HostIp":"127.0.0.1","HostPort":"3129"}]}' ] \
@@ -268,6 +279,9 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # Buildkite (D-82): build logs, for the Assistant only, never the scouts.
   bk_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("buildkite")).map(([k])=>k+": ").sort().join(""))' "$a")"
   { [ -z "$bk_agents" ] || [ "$bk_agents" = "assistant: " ]; } && pass "$a: Buildkite is disabled or limited to the Assistant" || fail "$a: Buildkite given to: $bk_agents"
+  # incident.io (D-109): incidents and on-call, for the Assistant only among Paperclip's agents, never the scouts.
+  inc_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("incidentio")).map(([k])=>k+": ").sort().join(""))' "$a")"
+  { [ -z "$inc_agents" ] || [ "$inc_agents" = "assistant: " ]; } && pass "$a: incident.io is disabled or limited to the Assistant" || fail "$a: incident.io given to: $inc_agents"
   # Jira (D-69): the Assistant (reads and Jira writes) and the Writer (reads only), never the scouts; every agent
   # with it lists its tools, and only the Assistant's list has writes.
   jira_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const W=/^(createJiraIssue|editJiraIssue|transitionJiraIssue|addOrEditJiraIssueComment|executeWrite|executeDestructive)$/; process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("jira")).map(([k,a])=>{const t=a.enabled_tools?.jira; return k+(Array.isArray(t)?(t.some(n=>W.test(n))?"=writes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
@@ -340,6 +354,15 @@ grep -qF 'export const READ_SCOPE = "read";' services/buildkite-mcp/src/policy.t
   && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/buildkite-mcp/src/policy.ts | grep -qE '"(access_token|get_job_env|[a-z_]*secret[a-z_]*|(create|update|delete|cancel|rebuild|retry|unblock)_[a-z_]*)"' \
   && { [ -z "${BUILDKITE_MCP_URL:-}" ] || echo "$BUILDKITE_MCP_URL" | grep -qE '/readonly$'; } \
   && pass "buildkite-mcp asks for Buildkite's read scope only, on the read-only endpoint, and exposes reads only (services/buildkite-mcp/src/policy.ts)" || fail "buildkite-mcp: scope, the sign-in check, the tool list or BUILDKITE_MCP_URL changed"
+# incident.io (D-109): no scopes to ask for, so a connection is kept only when identity_show says read_only, after the
+# sign-in and on every reconnect; the tool list holds reads only, and the generic API read only fixed operations.
+grep -q 'readOnly = await this.verify(access);' services/incidentio-mcp/src/signin.ts \
+  && grep -q 'if (!readOnlyAccess(identity)) {' services/incidentio-mcp/src/main.ts \
+  && grep -q 'const refused = refusal(name, args, allowlist);' services/incidentio-mcp/src/main.ts \
+  && grep -qF 'export const readOnlyAccess = (text: string) => accessLevel(text) === "read_only";' services/incidentio-mcp/src/policy.ts \
+  && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -qE '"([a-z_]*_(create|delete|update|cancel|respond|reassign|snooze|resolve|attach|manage|apply|merge|publish|edit|run|start|send|set|write|message|schedule)|ask|api_operation_write)"' \
+  && ! sed -n '/^export const READ_OPERATIONS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -qiE 'api keys|ipallowlist|alert sources|#(create|update|delete|destroy|rotate)' \
+  && pass "incidentio-mcp keeps read-only connections only and exposes reads only (services/incidentio-mcp/src/policy.ts)" || fail "incidentio-mcp: the read-only check, the tool list or the API operations changed"
 # Sign-ins from Settings (D-66): the runner sends back only an https link, a plain code and a prompt (strict schema),
 # never a tool's output, and Codex signs in to a fresh home so a sign-in can't remove the current one.
 grep -qF '.refine((u) => u.startsWith("https://"), "https links only")' services/board/src/signins.ts \
@@ -420,7 +443,7 @@ grep -qF 'lifetime: "3600s"' services/runner/src/gcp.mjs \
 # it learned is judged on the board: only what strengthens detection applies without the user.
 grep -qF 'export const MONITOR_TOOLS = ["notes"];' services/runner/src/monitor.mjs \
   && grep -qF 'allowedTools: MONITOR_TOOLS, onlyRepo: NO_REPOSITORY' services/runner/src/monitor.mjs \
-  && grep -qF 'onlyReads: ["grafana", "cloudflare"], primerEnabled: false' services/runner/src/monitor.mjs \
+  && grep -qF 'onlyReads: ["grafana", "cloudflare", "incidentio"], primerEnabled: false' services/runner/src/monitor.mjs \
   && grep -qF 'if (!ctx.monitor || !boardApi) throw new Error("only the attack monitor' services/runner/src/main.mjs \
   && grep -qF 'part === "monitor" ? automationNow.monitor === true' services/runner/src/main.mjs \
   && grep -qF 'export const WEAKENING = ["benign"] as const;' services/board/src/monitor.ts \

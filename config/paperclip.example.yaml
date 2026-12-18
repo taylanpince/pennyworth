@@ -70,6 +70,11 @@ mcp_servers:
   ashby:
     url: http://ashby-mcp:8095/mcp
     bearer_token_env_var: PENNYWORTH_ASHBY_MCP_TOKEN
+  # incident.io: incidents, alerts, on-call and escalations, follow-ups and post-mortems, through a read-only
+  # connection (D-109): incident.io refuses every change.
+  incidentio:
+    url: http://incidentio-mcp:8096/mcp
+    bearer_token_env_var: PENNYWORTH_INCIDENTIO_MCP_TOKEN
   # Your own calendar, written on your word (D-90): events with guests and Meet, and changes to the ones it made;
   # the board checks every write against your comment. Off until the primary Google account is Reconnected; the Assistant only.
   calendar:
@@ -219,7 +224,7 @@ agents:
     timeout_sec: 3600
     # Public web pages and search via OpenAI's cached index only (D-19).
     web_search: cached
-    mcp_servers: [slack, telegram, google_workspace, primer, glean, github, clickhouse, cloudflare, jira, buildkite, ashby, calendar, paperclip_tasks, ops_mcp]
+    mcp_servers: [slack, telegram, google_workspace, primer, glean, github, clickhouse, cloudflare, jira, buildkite, ashby, incidentio, calendar, paperclip_tasks, ops_mcp]
     enabled_tools:
       # Reads only, on request (D-29); the scout tools stay with the Telegram Scout.
       telegram: [list_allowed_chats, read_chat_history, search_chat_history, get_new_messages]
@@ -241,6 +246,8 @@ agents:
       jira: [getAccessibleAtlassianResources, atlassianUserInfo, search, getJiraIssue, listJiraIssueComments, searchJiraIssuesUsingJql, getConfluenceContent, searchConfluence, discover, executeRead, createJiraIssue, editJiraIssue, transitionJiraIssue, addOrEditJiraIssueComment]
       # Reads, and a note on a candidate, only when asked (D-103). Never moves, archives or adds candidates.
       ashby: [search_records_by_name, filter_records, describe_object_fields, get_record_details, get_candidate, get_job_pipeline, get_upcoming_interviews, get_interview_details, get_interview_plan, get_submitted_feedback, get_pending_tasks, search_product_docs, add_note_to_candidate]
+      # A read-only connection: paging, escalating and every other change fail (D-109).
+      incidentio: [identity_show, incident_list, incident_show, incident_activity_log_list, incident_timeline_list, incident_update_list, incident_stats, alert_list, alert_show, alert_source_list, alert_stats, action_list, follow_up_list, follow_up_stats, post_incident_task_list, postmortem_list, postmortem_show, catalog_type_list, catalog_entry_list, catalog_entry_show, change_event_list, team_list, team_show, user_list, schedule_list, schedule_show, cover_request_list, escalation_list, escalation_show, escalation_stats, escalation_path_list, escalation_path_show, maintenance_window_list, duration_metrics_stats, document_search, document_show, external_service_status, resource_show, skill_list, skill_show, api_operation_list, api_operation_show, api_operation_read]
       # Events on the user's calendar, only on their comment; the board checks it (D-90).
       calendar: [calendar_free_busy, calendar_create_event, calendar_update_event, calendar_delete_event]
       # task_create_engineer_task: Engineer sub-tasks that wait for the user's go-ahead (D-24).

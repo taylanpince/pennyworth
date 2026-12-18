@@ -82,7 +82,7 @@ describe("the attack monitor's check (D-107)", () => {
     assert.equal(runs.length, 1);
     const job = runs[0];
     assert.deepEqual(job.engine, { kind: "codex", model: "gpt-6.3-astra", effort: "medium" });
-    assert.deepEqual(job.cfg.onlyReads, ["grafana", "cloudflare"]);
+    assert.deepEqual(job.cfg.onlyReads, ["grafana", "cloudflare", "incidentio"]);
     assert.equal(job.cfg.primerEnabled, false);
     assert.equal(job.cfg.publicOnly, true, "no shared build caches either");
     assert.equal(job.cfg.timeout_minutes, 20);
@@ -159,16 +159,23 @@ describe("the attack monitor's check (D-107)", () => {
     await assert.rejects(notesTool(board, { id: "../../internal/runner/automation" }), /usage/);
   });
 
+  it("tells Cliff incident.io is context when it's connected, and says nothing of it otherwise (D-109)", () => {
+    const base = { user: "T", window: { from: "a", to: "b" }, context: {}, gcp: {}, grafana: true, cloudflare: true };
+    assert.match(monitorPrompt({ ...base, incidentio: true }), /\*\*incident\.io\*\*.*for context.*Not a source to report/);
+    assert.doesNotMatch(monitorPrompt({ ...base, incidentio: false }), /incident\.io/);
+  });
+
   it("gives a role limited to some reads only those", () => {
     const dir = mkdtempSync(join(tmpdir(), "pw-reads-"));
     const cfg = {};
-    for (const n of ["grafana", "slack", "cloudflare", "ashby"]) {
+    for (const n of ["grafana", "slack", "cloudflare", "ashby", "incidentio"]) {
       writeFileSync(join(dir, n), "tok");
       cfg[`${n}McpUrl`] = `http://127.0.0.1/${n}`;
       cfg[`${n}TokenFile`] = join(dir, n);
     }
-    assert.deepEqual(privateReads(cfg).map((r) => r.name), ["grafana", "slack", "cloudflare", "ashby"]);
-    assert.deepEqual(privateReads({ ...cfg, onlyReads: ["grafana", "cloudflare"] }).map((r) => r.name), ["grafana", "cloudflare"]);
+    assert.deepEqual(privateReads(cfg).map((r) => r.name), ["grafana", "slack", "cloudflare", "ashby", "incidentio"]);
+    // Cliff's set (D-107, D-109): never Slack or Ashby.
+    assert.deepEqual(privateReads({ ...cfg, onlyReads: ["grafana", "cloudflare", "incidentio"] }).map((r) => r.name), ["grafana", "cloudflare", "incidentio"]);
     assert.ok(existsSync(join(dir, "slack")) && readFileSync(join(dir, "slack"), "utf8") === "tok");
   });
 

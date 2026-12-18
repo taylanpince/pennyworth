@@ -112,7 +112,7 @@ export const observes = (kind) => kind === "claude" || kind === "codex";
 /**
  * The private reads for Claude Code and Codex (observes): Grafana (D-48), Slack and Glean (D-51),
  * the user's own messages and the company's documents, ClickHouse (D-57), production data, Cloudflare (D-64), its
- * accounts and zones, Jira and Confluence (D-69) on every Atlassian account the user added, Buildkite (D-82), its builds and logs, and Ashby (D-103), job applicants and their resumes. Each is an MCP server on loopback that serves
+ * accounts and zones, Jira and Confluence (D-69) on every Atlassian account the user added, Buildkite (D-82), its builds and logs, Ashby (D-103), job applicants and their resumes, and incident.io (D-109), incidents, alerts and on-call. Each is an MCP server on loopback that serves
  * reads only, with a token the job gets through the environment, never on the command line. Skipped
  * until set up. OpenRouter never gets them: its prompts go to third-party model providers.
  */
@@ -128,6 +128,8 @@ const PRIVATE_READS = [
   { name: "buildkite", url: "buildkiteMcpUrl", tokenFile: "buildkiteTokenFile", env: "BUILDKITE_MCP_TOKEN" },
   // ashby-mcp holds calls past Ashby's per-minute budget (up to 45 seconds) before answering.
   { name: "ashby", url: "ashbyMcpUrl", tokenFile: "ashbyTokenFile", env: "ASHBY_MCP_TOKEN", toolTimeout: 180 },
+  // Telemetry queries and dashboards run through incident.io can take a minute or two.
+  { name: "incidentio", url: "incidentioMcpUrl", tokenFile: "incidentioTokenFile", env: "INCIDENTIO_MCP_TOKEN", toolTimeout: 180 },
 ];
 export function privateReads(cfg) {
   if (cfg.localCad) return [];

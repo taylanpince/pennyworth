@@ -147,6 +147,10 @@ export function loadConfig() {
     // Ashby reads for Claude Code and Codex jobs (D-103): ashby-mcp's /mcp/read, with a token of its own.
     ashbyMcpUrl: env.ASHBY_RUNNER_URL ?? cfg.ashby?.url ?? "http://127.0.0.1:3131/mcp/read",
     ashbyTokenFile: join(secrets, "ashby_mcp_read_token"),
+    // incident.io reads for Claude Code and Codex jobs and the attack monitor (D-109): incidentio-mcp's loopback port,
+    // a read-only connection.
+    incidentioMcpUrl: env.INCIDENTIO_RUNNER_URL ?? cfg.incidentio?.url ?? "http://127.0.0.1:3132/mcp",
+    incidentioTokenFile: join(secrets, "incidentio_mcp_token"),
     gcp: {
       auth: gcpAuth,
       ...(federation ? { federation } : {}),

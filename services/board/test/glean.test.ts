@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { AshbyAuth, BuildkiteAuth, ClickHouseAuth, CloudflareAuth, GleanAuth, GrafanaAuth } from "../src/mcpauth.js";
+import { AshbyAuth, BuildkiteAuth, ClickHouseAuth, CloudflareAuth, GleanAuth, GrafanaAuth, IncidentAuth } from "../src/mcpauth.js";
 import type { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
 
@@ -88,7 +88,7 @@ describe("Glean sign-in routes", () => {
   });
 });
 
-describe("Grafana, ClickHouse, Cloudflare, Buildkite and Ashby sign-in routes", () => {
+describe("Grafana, ClickHouse, Cloudflare, Buildkite, Ashby and incident.io sign-in routes", () => {
   const seen: { path: string; body: unknown }[] = [];
   const grafana = new GrafanaAuth("http://grafana", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
     const path = new URL(String(u)).pathname;
@@ -126,8 +126,15 @@ describe("Grafana, ClickHouse, Cloudflare, Buildkite and Ashby sign-in routes", 
     if (path === "/auth/finish") return json({ ok: true });
     return json({}, 404);
   }) as typeof fetch);
+  const incidentio = new IncidentAuth("http://incidentio", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+    const path = new URL(String(u)).pathname;
+    seen.push({ path: `incidentio${path}`, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/auth/start") return json({ url: "https://app.incident.io/auth/plugin/authorize?state=s" });
+    if (path === "/auth/finish") return json({ ok: true });
+    return json({}, 404);
+  }) as typeof fetch);
   // No Glean: its bare /callback must not reach Grafana, ClickHouse, Cloudflare, Buildkite or Ashby.
-  const app = createApp({ paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", grafana, clickhouse, cloudflare, buildkite, ashby, allowedHosts: ["localhost:3120", "127.0.0.1:3120"], mode: "local" });
+  const app = createApp({ paperclip: {} as Paperclip, store: new Store(":memory:"), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", grafana, clickhouse, cloudflare, buildkite, ashby, incidentio, allowedHosts: ["localhost:3120", "127.0.0.1:3120"], mode: "local" });
   let base = "";
   beforeAll(async () => {
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
@@ -180,6 +187,14 @@ describe("Grafana, ClickHouse, Cloudflare, Buildkite and Ashby sign-in routes", 
     expect(seen.at(-1)).toEqual({ path: "ashby/auth/start", body: { redirect_uri: "http://localhost:3120/ashby/callback" } });
     expect(await get("/ashby/callback?state=s&code=good")).toMatchObject({ status: 302, location: "/" });
     expect(seen.at(-1)).toEqual({ path: "ashby/auth/finish", body: { state: "s", code: "good" } });
+  });
+
+  it("sends the laptop to incident.io with its own callback (D-109)", async () => {
+    const r = await get("/incidentio/connect");
+    expect(r).toMatchObject({ status: 302, location: expect.stringMatching(/^https:\/\/app\.incident\.io\//) });
+    expect(seen.at(-1)).toEqual({ path: "incidentio/auth/start", body: { redirect_uri: "http://localhost:3120/incidentio/callback" } });
+    expect(await get("/incidentio/callback?state=s&code=good")).toMatchObject({ status: 302, location: "/" });
+    expect(seen.at(-1)).toEqual({ path: "incidentio/auth/finish", body: { state: "s", code: "good" } });
   });
 
   it("sends the laptop to Cloudflare with its own callback (D-64)", async () => {

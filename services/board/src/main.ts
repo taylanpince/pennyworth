@@ -3,7 +3,7 @@ import pino from "pino";
 import { WhatsAppAuth } from "./whatsapp.js";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
-import { AshbyAuth, BuildkiteAuth, ClickHouseAuth, CloudflareAuth, GleanAuth, GrafanaAuth, JiraAuth, PrimerAuth } from "./mcpauth.js";
+import { AshbyAuth, BuildkiteAuth, ClickHouseAuth, CloudflareAuth, GleanAuth, GrafanaAuth, IncidentAuth, JiraAuth, PrimerAuth } from "./mcpauth.js";
 import { GoogleAuth } from "./google.js";
 import { Paperclip } from "./paperclip.js";
 import { startStatsSync } from "./statssync.js";
@@ -40,9 +40,10 @@ const clickhouse = cfg.clickhouse && new ClickHouseAuth(cfg.clickhouse.url, cfg.
 const cloudflare = cfg.cloudflare && new CloudflareAuth(cfg.cloudflare.url, cfg.cloudflare.token, log);
 const buildkite = cfg.buildkite && new BuildkiteAuth(cfg.buildkite.url, cfg.buildkite.token, log);
 const ashby = cfg.ashby && new AshbyAuth(cfg.ashby.url, cfg.ashby.token, log);
+const incidentio = cfg.incidentio && new IncidentAuth(cfg.incidentio.url, cfg.incidentio.token, log);
 const jira = cfg.jira && new JiraAuth(cfg.jira.url, cfg.jira.token, log);
 const primer = cfg.primer && new PrimerAuth(cfg.primer.url, cfg.primer.token, log);
-const common = { paperclip, store, log, staticDir: cfg.staticDir, timezone: cfg.timezone, slackTeams: cfg.slackTeams, lan: cfg.lan, activity: {}, google, slackAuth, whatsapp, telegram, glean, grafana, clickhouse, cloudflare, buildkite, ashby, jira, primer, calendar: cfg.calendar, backupStatus: cfg.backupStatus };
+const common = { paperclip, store, log, staticDir: cfg.staticDir, timezone: cfg.timezone, slackTeams: cfg.slackTeams, lan: cfg.lan, activity: {}, google, slackAuth, whatsapp, telegram, glean, grafana, clickhouse, cloudflare, buildkite, ashby, incidentio, jira, primer, calendar: cfg.calendar, backupStatus: cfg.backupStatus };
 const server = createApp({ ...common, allowedHosts: cfg.allowedHosts, mode: "local" });
 server.listen(cfg.port, "0.0.0.0", () => log.info({ port: cfg.port, hosts: cfg.allowedHosts }, "board listening"));
 // Phones on the home network (D-23): a separate port, paired devices only.
