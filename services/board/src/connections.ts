@@ -8,9 +8,36 @@ import type { TelegramStatus } from "./telegram.js";
 /**
  * Every connection Pennyworth has, for the Settings page: who it's for, whether it works, as whom,
  * and how to (re)connect it. Board sign-ins report through their proxies' auth endpoints; sign-ins
- * made on the laptop (GitHub, Google Cloud, AWS, Primer, the engines) are checked by the runner,
- * which lives there, and reported to the internal API. Nothing here holds or shows a credential.
+ * the runner holds on the server (GitHub, Google Cloud, AWS, the engines, Pushover) are checked by the
+ * runner and reported to the internal API. Nothing here holds or shows a credential.
  */
+
+/** Where a connection sits on the Settings page, by what it's for. */
+export type ConnectionSection = "infrastructure" | "work" | "messages" | "engines" | "notifications";
+const SECTION_OF: Record<string, ConnectionSection> = {
+  aws: "infrastructure",
+  gcloud: "infrastructure",
+  cloudflare: "infrastructure",
+  grafana: "infrastructure",
+  github: "work",
+  gh: "work",
+  jira: "work",
+  buildkite: "work",
+  clickhouse: "work",
+  google: "messages",
+  calendar: "messages",
+  slack: "messages",
+  telegram: "messages",
+  whatsapp: "messages",
+  glean: "messages",
+  primer: "messages",
+  ashby: "messages",
+  claude: "engines",
+  codex: "engines",
+  "paperclip-codex": "engines",
+  openrouter: "engines",
+  pushover: "notifications",
+};
 
 export type ConnectionState = "ok" | "attention" | "off" | "unset" | "unknown";
 
@@ -31,9 +58,9 @@ export type ConnectionAction =
   | { kind: "connect"; href: string; multiple?: true }
   /** A sign-in form on the Settings page itself. */
   | { kind: "panel"; panel: "google" | "slack" | "telegram" | "whatsapp" }
-  /** A sign-in the runner makes on the laptop, driven from Settings (D-66), with the terminal command as a fallback. */
+  /** A sign-in the runner makes on the server, driven from Settings (D-66), with the terminal command as a fallback. */
   | { kind: "signin"; provider: SignInProvider; command: string; note?: string }
-  /** A sign-in made in a terminal on the laptop. */
+  /** A sign-in made in a terminal on the server. */
   | { kind: "command"; command: string; note?: string }
   /** Nothing to do from here (set up in .env or a config file first). */
   | { kind: "setup"; note: string };
@@ -41,7 +68,9 @@ export type ConnectionAction =
 export interface Connection {
   id: string;
   name: string;
-  group: "board" | "laptop";
+  /** Signed in through the board, or held by the runner on the server. */
+  group: "board" | "server";
+  section: ConnectionSection;
   purpose: string;
   usedBy: string;
   state: ConnectionState;
@@ -55,7 +84,7 @@ export interface Connection {
 /** One check the runner made on the laptop (POST /internal/runner/connections). */
 const HostCheck = z
   .object({
-    id: z.enum(["github", "gh", "primer", "slack", "gcloud", "aws", "claude", "codex", "openrouter", "paperclip-codex"]),
+    id: z.enum(["github", "gh", "primer", "slack", "gcloud", "aws", "claude", "codex", "openrouter", "paperclip-codex", "pushover"]),
     state: z.enum(["ok", "expired", "missing", "error", "unset"]),
     detail: z.string().max(300).optional(),
     accounts: z
@@ -82,7 +111,7 @@ export interface ConnectionInputs {
   calendar?: CalendarStatus | null;
   calendarEnabled?: boolean;
   /** The OAuth proxies the board can sign in (D-38, D-48, D-57, D-64): null when set up but not answering. */
-  proxies: Partial<Record<"glean" | "grafana" | "clickhouse" | "cloudflare" | "jira" | "primer" | "buildkite", McpAuthStatus | null>>;
+  proxies: Partial<Record<"glean" | "grafana" | "clickhouse" | "cloudflare" | "jira" | "primer" | "buildkite" | "ashby", McpAuthStatus | null>>;
   host?: HostReport;
 }
 
@@ -119,7 +148,7 @@ function fromHost(host: HostReport | undefined, id: HostCheck["id"]): Pick<Conne
 }
 
 export function connectionsView(i: ConnectionInputs): Connection[] {
-  const out: Connection[] = [];
+  const out: Omit<Connection, "section">[] = [];
 
   // Signed in on the board.
   const g = i.google;
@@ -204,31 +233,33 @@ export function connectionsView(i: ConnectionInputs): Connection[] {
     });
   }
 
-  const proxies: ["glean" | "grafana" | "clickhouse" | "cloudflare" | "jira" | "primer" | "buildkite", string, string, string, string][] = [
+  const proxies: ["glean" | "grafana" | "clickhouse" | "cloudflare" | "jira" | "primer" | "buildkite" | "ashby", string, string, string, string][] = [
     ["primer", "Primer", "PRIMER_MCP_URL", "The org's documents: reading, and publishing when you ask.", "Alfred, Ursula and the Engineers"],
     ["glean", "Glean", "GLEAN_MCP_URL", "The company's search across Slack, Drive, Confluence, Jira, GitHub and people.", "Alfred, Ursula and the Engineers"],
     ["grafana", "Grafana", "GRAFANA_URL", "Logs, metrics, traces, dashboards and alerts, with read and query scopes only.", "the Engineers"],
     ["clickhouse", "ClickHouse", "CLICKHOUSE_MCP_URL", "ClickHouse Cloud: services, schemas and checked SELECT queries.", "Alfred and the Engineers"],
     ["cloudflare", "Cloudflare", "CLOUDFLARE_MCP_URL", "Every Cloudflare account and zone you can see, with read scopes only.", "Alfred and the Engineers"],
     ["buildkite", "Buildkite", "BUILDKITE_MCP_URL", "Pipelines, builds, jobs and their logs, artifacts and test results, with the read scope only.", "Alfred and the Engineers"],
+    ["ashby", "Ashby", "ASHBY_MCP_URL", "Candidates, resumes and application answers, jobs and their pipelines: reads, and notes on candidates when you ask Alfred. Never moves, archives or contacts anyone.", "Alfred, Ursula and the Engineers"],
     ["jira", "Jira and Confluence", "JIRA_MCP_URL", "Every Atlassian account you add, a client's own Jira too: reads, and Jira issues opened, edited, commented on or moved when you ask Alfred. Never deletes.", "Alfred, Ursula and the Engineers"],
   ];
   for (const [id, name, env, purpose, usedBy] of proxies) out.push({ id, name, group: "board", purpose, usedBy, ...mcpProxy(id, id in i.proxies ? i.proxies[id] : undefined, env) });
 
-  // Signed in on the laptop, checked by the runner.
-  const laptop: [HostCheck["id"], string, string, string, ConnectionAction][] = [
+  // Held by the runner on the server, checked by it.
+  const server: [HostCheck["id"], string, string, string, ConnectionAction][] = [
     ["github", "GitHub (Alfred)", "Issues and pull requests as you: reads, and comments, issues, reviews and CI re-runs when you ask. It's gh's token, copied for github-mcp.", "Alfred", { kind: "signin", provider: "github", command: "scripts/github-auth.sh" }],
     ["gh", "GitHub (Engineers)", "Cloning, pushing and pull requests from the Engineers' workspaces, on your word. Signing in again keeps the token's scopes.", "the Engineers", { kind: "signin", provider: "gh", command: "gh auth login" }],
-    ["gcloud", "Google Cloud", "Logs, Monitoring, GKE, Cloud Run and the rest, read-only by the prompt's rule. Google ends the session after 16 hours.", "the Engineers", { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" }],
-    ["aws", "AWS", "Read roles for every account in config/runner.yaml; changes run with the write role, on your word.", "the Engineers", { kind: "signin", provider: "aws", command: "scripts/aws-auth.sh" }],
+    ["gcloud", "Google Cloud", "Logs, Monitoring, networks and the rest, read-only: Pennyworth's own service account through AWS (D-105), or your sign-in.", "the Engineers and the attack monitor", { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" }],
+    ["aws", "AWS", "Read roles in every account in config/runner.yaml, through the server's TPM key (D-104); changes, on your word, with a write role.", "the Engineers and the attack monitor", { kind: "signin", provider: "aws", command: "scripts/aws-auth.sh" }],
     ["claude", "Claude Code", "The engine for Claude jobs, in its own home with no plugins or connectors.", "the Engineers on Claude", { kind: "signin", provider: "claude", command: "claude setup-token", note: "Save the token it prints to ~/.config/pennyworth/claude_oauth_token (0600)." }],
-    ["codex", "Codex (Engineers)", "Your ChatGPT sign-in for Codex jobs on the laptop.", "the Engineers on Codex", { kind: "signin", provider: "codex", command: "codex login" }],
+    ["codex", "Codex (Engineers)", "Your ChatGPT sign-in for Codex jobs.", "the Engineers on Codex and the attack monitor", { kind: "signin", provider: "codex", command: "codex login" }],
     ["paperclip-codex", "Codex (Paperclip agents)", "The ChatGPT sign-in every Paperclip agent runs on.", "Alfred, Ursula and the scouts", { kind: "signin", provider: "paperclip-codex", command: `docker compose exec -it -u node paperclip codex -c 'cli_auth_credentials_store="file"' login --device-auth` }],
     ["openrouter", "OpenRouter", "Other models (DeepSeek, GLM…) for Engineer jobs, without private data.", "the Engineers on OpenRouter", { kind: "signin", provider: "openrouter", command: "~/.config/pennyworth/openrouter_key", note: "Or save an OpenRouter API key to this file (0600)." }],
+    ["pushover", "Pushover", "Phone alerts: an attack wakes you with an emergency alert until you acknowledge it; a blind spot is a normal one. The text is Pennyworth's, never the logs'.", "the attack monitor", { kind: "signin", provider: "pushover", command: "~/.config/pennyworth/pushover.json", note: "Your user key is on your Pushover dashboard; create an app token at pushover.net/apps/build." }],
   ];
-  for (const [id, name, purpose, usedBy, action] of laptop) {
+  for (const [id, name, purpose, usedBy, action] of server) {
     const h = fromHost(i.host, id);
-    out.push({ id, name, group: "laptop", purpose, usedBy, ...h, action });
+    out.push({ id, name, group: "server", purpose, usedBy, ...h, action });
   }
-  return out;
+  return out.map((c) => ({ ...c, section: SECTION_OF[c.id] ?? "work" }));
 }

@@ -146,6 +146,34 @@ kbd {
 .show-group button:hover { color: var(--text); }
 .show-group button.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .topbar .icon-btn { font-weight: 600; }
+/* Desktop top bar, compact: nothing wraps, and only the search box gives way when space runs out. */
+.app:not(.mobile) .topbar { gap: 6px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top)); }
+.app:not(.mobile) .topbar > * { flex: none; }
+.app:not(.mobile) .topbar > .spacer { flex: 1 1 0; min-width: 0; }
+.app:not(.mobile) .topbar > .search { flex: 0 1 220px; min-width: 110px; }
+.app:not(.mobile) .topbar .search input { width: 100%; max-width: none; padding: 5px 9px; }
+.app:not(.mobile) .topbar .brand { margin-right: 4px; }
+.app:not(.mobile) .topbar .btn { padding: 4px 10px; }
+.app:not(.mobile) .topbar .sections button { padding: 3px 10px; }
+.show-group button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.show-group .btn-count { padding: 0 4px; line-height: 16px; }
+@media (max-width: 1280px) {
+  .app:not(.mobile) .topbar .brand span, .app:not(.mobile) .show-label { display: none; }
+}
+/* Narrow desktop windows: the phone and help links go (their shortcuts stay), everything else tightens. */
+@media (max-width: 1100px) {
+  .app:not(.mobile) .topbar { gap: 4px; }
+  .app:not(.mobile) .topbar > .search { min-width: 80px; }
+  .app:not(.mobile) .topbar .sections button { padding: 3px 7px; font-size: 13px; }
+  .app:not(.mobile) .show-group button { padding: 2px 7px; }
+  .app:not(.mobile) .topbar .btn { padding: 4px 8px; font-size: 13px; }
+  .app:not(.mobile) .topbar .icon-btn.narrow-hide { display: none; }
+}
+.topbar .new-icon { display: none; }
+@media (max-width: 960px) {
+  .app:not(.mobile) .topbar .new-label { display: none; }
+  .app:not(.mobile) .topbar .new-icon { display: inline-flex; }
+}
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 12px; }
 
 .offline { padding: 6px 16px; background: #fff3bf; color: #5c4400; font-size: 13px; }
@@ -738,7 +766,32 @@ kbd {
 .new-title { font-size: 16px; padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); outline: none; }
 .new-where { margin-right: auto; }
 
-.settings-page { width: min(760px, 100%); align-self: center; padding: 24px 16px; overflow-y: auto; flex: 1; }
+.settings-page { width: min(1040px, 100%); align-self: center; padding: 24px 16px; overflow-y: auto; flex: 1; }
+/* Sections by what they're for, with a nav beside them (tabs on the phone), and what needs you first. */
+.settings-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 28px; align-items: start; }
+.settings-nav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.settings-nav a { padding: 7px 10px; border-radius: 6px; font-size: 14px; color: var(--muted); text-decoration: none; }
+.settings-nav a:hover { color: var(--text); background: var(--surface-2); }
+.settings-nav a.warn { color: var(--warn); font-weight: 600; }
+.settings-content { min-width: 0; }
+.settings-section { scroll-margin-top: 12px; margin-bottom: 32px; }
+.settings-section > h2, .settings-section .conn-group:first-child { margin: 0 0 6px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.settings-section.attention > h2 { color: var(--warn); }
+.settings-note { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.settings-summary .warn, .monitor-settings .warn { color: var(--warn); }
+.conn-toggle { padding: 0; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+.conn-toggle::after { content: " ▾"; font-size: 11px; color: var(--faint); }
+.conn-toggle[aria-expanded="true"]::after { content: " ▴"; }
+.conn-summary { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.monitor-settings { display: grid; gap: 12px; }
+.monitor-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.monitor-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.monitor-incidents { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; }
+@media (max-width: 760px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .settings-nav { flex-direction: row; overflow-x: auto; gap: 4px; padding: 6px 0; background: var(--bg); z-index: 1; scrollbar-width: none; }
+  .settings-nav a { flex: none; white-space: nowrap; border: 1px solid var(--border); }
+}
 .settings-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 .settings-page h1 { margin: 0 0 6px; font-size: 24px; }
 .settings-page-heading p { margin: 0; color: var(--muted); }
@@ -755,7 +808,7 @@ kbd {
 
 /* Every connection on one page: state, account, and how to (re)connect it. */
 .settings-actions { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.settings-summary { display: flex; gap: 14px; flex-wrap: wrap; margin: -8px 0 20px; font-size: 13px; color: var(--muted); }
+.settings-summary { display: flex; gap: 14px; flex-wrap: wrap; margin: 0; font-size: 13px; color: var(--muted); }
 .settings-summary b { color: var(--text); font-weight: 600; }
 .conn-group { margin: 28px 0 10px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .conn-group-note { margin: -4px 0 12px; font-size: 13px; color: var(--muted); }
@@ -990,3 +1043,50 @@ span.mem-kind { display: inline-flex; align-items: center; }
 .automation-parts label { display: flex; gap: 10px; align-items: flex-start; }
 .automation-parts label > span { display: flex; flex-direction: column; gap: 2px; }
 .automation-parts input:disabled + span { opacity: 0.55; }
+
+/* The Watch view (D-107, D-108): the attack monitor's checks, incidents and knowledge. */
+.watch { max-width: 960px; }
+.watch-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.watch-head h2 { margin: 0 0 4px; font-size: 18px; }
+.watch-phone { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.watch-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.watch .warn { color: var(--warn); }
+.watch-strip { display: flex; gap: 3px; margin: 4px 0 18px; flex-wrap: wrap; }
+.watch-tick { width: 12px; height: 22px; padding: 0; border: 0; border-radius: 3px; background: var(--faint); cursor: pointer; }
+.watch-tick.quiet { background: var(--ok); opacity: 0.55; }
+.watch-tick.notable { background: var(--warn); }
+.watch-tick.attack { background: var(--danger); }
+.watch-section { margin: 0 0 24px; }
+.watch-section h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.watch-incidents { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; }
+.watch-log-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.watch-log-head h3 { margin: 0; }
+.watch-log { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.watch-check + .watch-check { border-top: 1px solid var(--border); }
+.watch-check-head { display: grid; grid-template-columns: 112px 76px minmax(0, 1fr); gap: 10px; align-items: baseline; width: 100%; padding: 10px 14px; text-align: left; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.watch-check-head:hover { background: var(--surface-2); }
+.watch-time { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.watch-summary { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-check.open .watch-summary { white-space: normal; }
+.watch-verdict { justify-self: start; display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; text-align: center; background: var(--surface-2); color: var(--muted); }
+.watch-verdict.quiet { color: var(--ok); }
+.watch-verdict.notable { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.watch-verdict.attack { color: #fff; background: var(--danger); }
+.watch-verdict.failed, .watch-verdict.timeout, .watch-verdict.invalid { color: var(--danger); }
+.watch-check-body { padding: 0 14px 14px 136px; display: grid; gap: 8px; }
+.watch-check-body p { margin: 0; }
+.watch-finding p { margin: 0 0 4px; }
+.watch-evidence { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
+.watch-report { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 14px; overflow-x: auto; }
+.watch-knowledge { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-bottom: 8px; }
+.watch-knowledge p { margin: 0 0 4px; }
+.watch-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+.watch-knowledge-foot { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
+@media (max-width: 700px) {
+  .watch-check-head { grid-template-columns: auto auto; }
+  .watch-summary { grid-column: 1 / -1; white-space: normal; }
+  .watch-check-body { padding-left: 14px; }
+}
+.watch-quiet { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; flex-basis: 100%; }
+.watch-quiet input[type="time"] { padding: 4px 6px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+

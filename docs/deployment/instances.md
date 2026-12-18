@@ -2,7 +2,17 @@
 
 Use one upstream codebase with independent checkouts and Compose projects. Keep each instance's `.env`, generated `config/*.yaml`, prompts containing personal details, data, and secrets outside tracked source. Personal prompt paths can be excluded through `.git/info/exclude`. Never copy work credentials or work data into a personal instance.
 
-Shared changes must be optional and preserve existing defaults. Ship and review those upstream; do not fork work prompts to encode home policies. Use a branch/PR for new connectors until real account checks pass. Before updating an instance: back up its data, fetch upstream, review the changes, run affected tests, merge, rebuild the affected services, and run health/security checks. Do not automatically deploy every upstream commit. Configuration schemas and database migrations need explicit review. No periodic update automation is installed by these instructions.
+Shared changes must be optional and preserve existing defaults. Ship and review those upstream; do not fork work prompts to encode home policies. Use a branch/PR for new connectors until real account checks pass. Before updating an instance: back up its data, fetch upstream, review the changes, run affected tests, merge, rebuild the affected services, and run health/security checks. Configuration schemas and database migrations need explicit review: by hand, or from the tasks the deploy files.
+
+### Deploying upstream automatically
+
+An instance can deploy `origin/master` itself with `scripts/server/deploy.sh` (D-85): the same checks as the server's (fast-forward, verified signature, green `ci`, no coding job running, rollback on new healthcheck or security failures), with the tasks it files going to the instance's own board. It takes the instance's names from its `.env`, all optional, each defaulting to Pennyworth's:
+
+- `PENNYWORTH_RUNNER_SERVICE`: the runner's systemd user unit, restarted when the runner's code changes.
+- `PENNYWORTH_RUNNER_STATE_DIR`: where the runner's database says whether a job is running (read with `sqlite3`, or Node where the host has none).
+- `PENNYWORTH_DEPLOY_SERVICES`: the Compose services the instance runs, space-separated. Unset, `docker compose up --build` starts every service in the compose files.
+
+Give the instance its own unit and timer, as `provision-ubuntu.sh units` writes `pennyworth-deploy.*`, with `PENNYWORTH_DEPLOY_STATE` set so its log has its own name, and a PATH that has `node`, `gh` and `docker`. Personal prompts and config stay the instance's: a deploy changes only tracked files, and refuses while a tracked file has local edits.
 
 ## Branding and host runtime
 

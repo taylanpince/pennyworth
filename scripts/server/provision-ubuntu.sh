@@ -70,7 +70,7 @@ system() {
   apt-get full-upgrade -yq
   apt-get install -yq --no-install-recommends \
     ca-certificates curl gnupg git rsync sqlite3 jq xz-utils cryptsetup ufw apparmor apparmor-utils \
-    unattended-upgrades syncthing git-lfs htop tmux
+    unattended-upgrades syncthing git-lfs htop tmux acl
   mkdir -p "$(dirname "$conf")"
   for k in PENNYWORTH_USER PENNYWORTH_SSH_KEY PENNYWORTH_TZ PENNYWORTH_UID PENNYWORTH_REPO PENNYWORTH_TRANSCRIPTS PENNYWORTH_SSH_FROM; do
     case "$k" in
@@ -180,6 +180,11 @@ EOF
   else
     /nix/var/nix/profiles/default/bin/nix profile install --profile "$profile" "$nixpkgs#nodejs_24" "$nixpkgs#restic" "$nixpkgs#gh"
   fi
+  # The runner's AWS reads (D-104): the aws CLI, and the helper that signs with the TPM-held key.
+  for pkg in awscli2 aws-signing-helper; do
+    /nix/var/nix/profiles/default/bin/nix profile list --profile "$profile" --json | jq -e --arg p "$pkg" '.elements | has($p)' >/dev/null ||
+      /nix/var/nix/profiles/default/bin/nix profile install --profile "$profile" "$nixpkgs#$pkg"
+  done
   ln -sf "$profile/bin/node" /usr/local/bin/node
   ln -sf "$profile/bin/npm" /usr/local/bin/npm
   ln -sf "$profile/bin/npx" /usr/local/bin/npx
@@ -202,6 +207,18 @@ profile pennyworth-nix-codex /nix/store/*/bin/{codex,.codex-wrapped,codex-linux-
 }
 EOF
   apparmor_parser -r /etc/apparmor.d/pennyworth-nix-sandbox
+
+  say "TPM: the runner's user may use it, for the Roles Anywhere key (D-104)"
+  # The key never leaves the chip; the runner signs with it through /dev/tpmrm0 (the kernel's
+  # resource manager). An ACL rather than the tss group: the user's systemd manager keeps the groups
+  # it started with. Jobs run as the same user, so the runner hides the device from them.
+  if [ -e /dev/tpmrm0 ]; then
+    echo "SUBSYSTEM==\"tpmrm\", KERNEL==\"tpmrm[0-9]*\", RUN+=\"/usr/bin/setfacl -m u:$user:rw /dev/%k\"" > /etc/udev/rules.d/70-pennyworth-tpm.rules
+    udevadm control --reload
+    setfacl -m "u:$user:rw" /dev/tpmrm0
+  else
+    echo "no TPM (/dev/tpmrm0): AWS through Roles Anywhere needs another key store"
+  fi
 
   say "pennyworth-unlock"
   cat > /usr/local/sbin/pennyworth-unlock <<EOF

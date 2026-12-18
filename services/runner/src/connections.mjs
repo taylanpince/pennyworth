@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { roleCredentials } from "./aws.mjs";
-import { accessToken } from "./gcp.mjs";
+import { gcpToken } from "./gcp.mjs";
+import { pushoverCredentials, validatePushover } from "./notify.mjs";
 
 /**
  * The sign-ins that live on the laptop, checked for the board's Settings page: GitHub (Alfred's token
@@ -63,7 +64,7 @@ const firstMatch = (text, ...patterns) => {
 
 const failed = (err) => ({ state: err?.status === 401 || /401|unauthori[sz]ed|invalid_auth|token_revoked|expired/i.test(short(err)) ? "expired" : "error", detail: short(err) });
 
-export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws = roleCredentials, gcp = accessToken, home = homedir() } = {}) {
+export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws = roleCredentials, gcp = (g, fetchImpl) => gcpToken(g, { fetchImpl }), home = homedir() } = {}) {
   const checks = [];
   const add = async (id, fn) => {
     try {
@@ -113,10 +114,11 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
       return { state: "ok", ...(who ? { accounts: [{ label: who, state: "ok" }] } : {}) };
     }),
     add("gcloud", async () => {
-      if (!cfg.gcp?.credentialsFile || !existsSync(cfg.gcp.credentialsFile)) return { state: "missing", detail: "not signed in: run scripts/gcloud-auth.sh" };
+      const federated = cfg.gcp?.auth === "federation";
+      if (!federated && (!cfg.gcp?.credentialsFile || !existsSync(cfg.gcp.credentialsFile))) return { state: "missing", detail: "not signed in: run scripts/gcloud-auth.sh" };
       let token;
       try {
-        token = (await gcp(cfg.gcp.credentialsFile, fetchImpl)).token;
+        token = (await gcp(cfg.gcp, fetchImpl)).token;
       } catch (err) {
         return { state: err.state === "unavailable" ? "error" : err.state === "missing" ? "missing" : "expired", detail: short(err) };
       }
@@ -125,11 +127,12 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
         .then((r) => r.json())
         .catch(() => ({}));
       const projects = (cfg.gcp.projects ?? []).length ? ` · projects: ${cfg.gcp.projects.join(", ")}` : "";
-      return { state: "ok", accounts: [{ label: `${info.email ?? "signed in"}${projects}`.slice(0, 200), state: "ok" }] };
+      const who = federated ? `${cfg.gcp.federation.serviceAccount} (federated from AWS)` : info.email ?? "signed in";
+      return { state: "ok", accounts: [{ label: `${who}${projects}`.slice(0, 200), state: "ok" }] };
     }),
     add("aws", async () => {
       const accounts = (cfg.aws?.accounts ?? []).filter((a) => a.readRole);
-      if (!accounts.length) return { state: "unset", detail: cfg.aws?.sso?.startUrl ? "no accounts listed under aws.accounts in config/runner.yaml" : "set aws.sso_start_url and aws.accounts in config/runner.yaml" };
+      if (!accounts.length) return { state: "unset", detail: cfg.aws?.sso?.startUrl || cfg.aws?.auth !== "sso" ? "no accounts listed under aws.accounts in config/runner.yaml" : "set aws.sso_start_url and aws.accounts in config/runner.yaml" };
       const results = await Promise.all(
         accounts.map((account) =>
           aws({ aws: cfg.aws, account, kind: "read" }).then(
@@ -170,6 +173,18 @@ export async function checkConnections(cfg, { fetchImpl = fetch, exec = run, aws
       const data = (await res.json()).data ?? {};
       // OpenRouter's default label is a masked piece of the key itself: never shown.
       return { state: "ok", ...(data.label && !/^sk-/.test(String(data.label)) ? { accounts: [{ label: String(data.label).slice(0, 200), state: "ok" }] } : {}) };
+    }),
+    // The attack monitor's phone alerts (D-108): saved from Settings, checked with Pushover's validate call.
+    add("pushover", async () => {
+      const creds = pushoverCredentials(join(cfg.secretsDir ?? "", "pushover.json"));
+      if (!creds) return { state: "unset", detail: "not set up: phone alerts for the attack monitor" };
+      try {
+        await validatePushover(creds, fetchImpl);
+      } catch (err) {
+        if (/answered 5\d\d/.test(err.message)) throw err;
+        return { state: "expired", detail: err.message.slice(0, 200) };
+      }
+      return { state: "ok", accounts: [{ label: `alerts with the ${creds.sound} sound`, state: "ok" }] };
     }),
   ]);
   return checks;

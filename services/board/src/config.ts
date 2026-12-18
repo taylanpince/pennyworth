@@ -49,6 +49,8 @@ export interface Config {
   cloudflare?: { url: string; token: string };
   /** buildkite-mcp's sign-in endpoints (D-82): off unless the token file exists. */
   buildkite?: { url: string; token: string };
+  /** ashby-mcp's sign-in endpoints (D-103): off unless the token file exists. */
+  ashby?: { url: string; token: string };
   /** jira-mcp's sign-in endpoints (D-69): off unless the token file exists. */
   jira?: { url: string; token: string };
   /** primer-mcp's sign-in endpoints (D-66): off unless the token file exists. */
@@ -85,6 +87,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     clickhouse: clickhouseConfig(env),
     cloudflare: cloudflareConfig(env),
     buildkite: buildkiteConfig(env),
+    ashby: ashbyConfig(env),
     jira: jiraConfig(env),
     primer: primerConfig(env),
     calendar: calendarConfig(env),
@@ -126,6 +129,12 @@ function buildkiteConfig(env: NodeJS.ProcessEnv): Config["buildkite"] {
   const file = env.BUILDKITE_AUTH_TOKEN_FILE ?? "/run/secrets/buildkite_auth_token";
   if (!existsSync(file)) return undefined;
   return { url: (env.BUILDKITE_SERVICE_URL ?? "http://buildkite-mcp:8093").replace(/\/+$/, ""), token: readFileSync(file, "utf8").trim() };
+}
+
+function ashbyConfig(env: NodeJS.ProcessEnv): Config["ashby"] {
+  const file = env.ASHBY_AUTH_TOKEN_FILE ?? "/run/secrets/ashby_auth_token";
+  if (!existsSync(file)) return undefined;
+  return { url: (env.ASHBY_SERVICE_URL ?? "http://ashby-mcp:8095").replace(/\/+$/, ""), token: readFileSync(file, "utf8").trim() };
 }
 
 function cloudflareConfig(env: NodeJS.ProcessEnv): Config["cloudflare"] {

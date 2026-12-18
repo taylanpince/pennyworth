@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [board, buildkite-mcp, clickhouse-mcp, cloudflare-mcp, github-mcp, glean-mcp, google-workspace-mcp,
+        service: [ashby-mcp, board, buildkite-mcp, clickhouse-mcp, cloudflare-mcp, github-mcp, glean-mcp, google-workspace-mcp,
                   grafana-mcp, jira-mcp, ops-mcp, primer-mcp, runner, slack-mcp, telegram-mcp, whatsapp-mcp, cli]
     defaults:
       run:
@@ -63,8 +63,8 @@ jobs:
       # checks its running containers with (D-99), and the repository checks.
       - name: security checks (compose.yaml and repository)
         run: scripts/verify-security.sh --static
-      - name: setup and Paperclip patch tests
-        run: node --test scripts/paperclip-setup.test.mjs services/paperclip/recovery-sweep.test.mjs
+      - name: setup, Paperclip patch and tasks bridge tests
+        run: node --test scripts/paperclip-setup.test.mjs services/paperclip/recovery-sweep.test.mjs services/paperclip-tasks-mcp/*.test.mjs
       - name: shell syntax
         run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
 

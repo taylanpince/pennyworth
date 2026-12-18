@@ -11,6 +11,8 @@ export interface StoredToken {
   client_secret?: string;
   token_endpoint: string;
   resource?: string;
+  /** When Grafana last issued this pair (epoch ms): each refresh brings a refresh token good for 30 days more. */
+  refreshed_at?: number;
 }
 
 /** Sign-in state for the board's banner and the healthcheck. */
@@ -76,7 +78,7 @@ export class TokenStore {
 
   /** Store a token pair from a new sign-in. */
   replace(t: StoredToken): void {
-    this.save(t);
+    this.save({ ...t, refreshed_at: t.refreshed_at ?? Date.now() });
     this.mark("ok");
   }
 
@@ -92,6 +94,19 @@ export class TokenStore {
     const t = this.load();
     if (!t.expires_at || t.expires_at - 120_000 > Date.now()) return t.access_token;
     return (await this.refresh()).access_token;
+  }
+
+  /**
+   * Keep the sign-in alive through quiet weeks. Grafana's refresh tokens last 30 days, and every refresh
+   * issues a new one (seen on 2026-12-17: exp 30 days after iat), so refreshing once a day means no
+   * Reconnect as long as the proxy runs. True when it refreshed.
+   */
+  async keepAlive(maxAgeMs = 24 * 3_600_000, now = Date.now()): Promise<boolean> {
+    if (!this.available()) return false;
+    const t = this.load();
+    if (!t.refresh_token || (t.refreshed_at && now - t.refreshed_at < maxAgeMs)) return false;
+    await this.refresh();
+    return true;
   }
 
   /** Force a refresh (e.g. after a 401). Concurrent callers share one refresh. */
@@ -122,7 +137,7 @@ export class TokenStore {
       if (!transient) this.mark("expired", String((err as Error).message));
       throw err;
     }
-    this.save({ ...t, ...next, refresh_token: next.refresh_token ?? t.refresh_token });
+    this.save({ ...t, ...next, refresh_token: next.refresh_token ?? t.refresh_token, refreshed_at: Date.now() });
     return this.token!;
   }
 }

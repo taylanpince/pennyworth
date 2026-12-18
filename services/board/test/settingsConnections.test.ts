@@ -50,7 +50,10 @@ describe("Settings: the connections view", () => {
         ],
       },
     });
-    expect(v.gcloud).toMatchObject({ group: "laptop", state: "attention", checkedAt: "2026-11-16T10:00:00Z", action: { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" } });
+    // Every card has a section by purpose; Pushover sits with the attack monitor (D-108).
+    expect(v.pushover).toMatchObject({ group: "server", section: "notifications", action: { kind: "signin", provider: "pushover" } });
+    expect(Object.values(v).every((c) => c!.section)).toBe(true);
+    expect(v.gcloud).toMatchObject({ group: "server", section: "infrastructure", state: "attention", checkedAt: "2026-11-16T10:00:00Z", action: { kind: "signin", provider: "gcloud", command: "scripts/gcloud-auth.sh" } });
     expect(v.aws!.state).toBe("attention");
     expect(v.github).toMatchObject({ state: "ok", accounts: [{ label: "@octo", state: "ok" }] });
     expect(v.codex).toMatchObject({ state: "unknown", detail: "the runner didn't report it", action: { kind: "signin", provider: "codex" } });
@@ -120,12 +123,13 @@ describe("Settings: the connections routes", () => {
       r = await (await call(app, "GET", "/api/automation", headers)).json();
       expect(r).toMatchObject({ automation: { enabled: false }, source: "default" });
       const on = { enabled: true, prWatches: true, crossReview: false, followUps: true, supervisor: true };
-      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: on, source: "config" });
+      // A runner from before the monitor (D-107) doesn't send it: off.
+      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: { ...on, monitor: false }, source: "config" });
       expect(await (await call(app, "GET", "/api/automation", headers)).json()).toMatchObject({ automation: on, source: "config" });
       const off = { ...on, enabled: false };
       expect((await call(app, "POST", "/api/automation", headers, { ...off, extra: 1 })).status).toBe(400);
       expect(await (await call(app, "POST", "/api/automation", headers, off)).json()).toMatchObject({ automation: off, source: "settings" });
-      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: off, source: "settings" });
+      expect(await (await call(internal, "POST", "/internal/runner/automation", auth, { default: on })).json()).toEqual({ automation: { ...off, monitor: false }, source: "settings" });
     } finally {
       app.close();
       internal.close();

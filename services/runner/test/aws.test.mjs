@@ -112,6 +112,73 @@ describe("AWS for Engineer jobs (D-59)", () => {
     assert.ok(!existsSync(join(dir, "job")));
   });
 
+  it("reads with Roles Anywhere from atlas's TPM key, never an access key or the user's sign-in (D-104)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pw-aws-ra-config-"));
+    writeFileSync(join(dir, "system.yaml"), 'paperclip:\n  company_id: "00000000-0000-4000-8000-000000000001"\n');
+    const old = process.env.PENNYWORTH_CONFIG_DIR;
+    process.env.PENNYWORTH_CONFIG_DIR = dir;
+    const ra = { trust_anchor_arn: "arn:aws:rolesanywhere:ca-central-1:999999999999:trust-anchor/0f1e2d3c-aaaa-bbbb-cccc-000000000001", profile_arn: "arn:aws:rolesanywhere:ca-central-1:999999999999:profile/0f1e2d3c-aaaa-bbbb-cccc-000000000002", role_arn: "arn:aws:iam::999999999999:role/PennyworthRolesAnywhere" };
+    const account = { name: "prod-api", id: "111111111111", region: "ca-central-1", read_role: "PennyworthReadOnly" };
+    const configure = (aws) => {
+      writeFileSync(join(dir, "runner.yaml"), JSON.stringify({ aws, devshells: {} }));
+      return loadConfig().aws;
+    };
+    let cfg;
+    try {
+      // The region defaults to the trust anchor's, for the accounts too.
+      const { region, ...unplaced } = account;
+      assert.equal(configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [unplaced] }).accounts[0].region, "ca-central-1");
+      // A certificate and key kept outside Pennyworth's AWS home are hidden by name, not by their folder.
+      const elsewhere = configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, certificate: "/srv/pw/cert.pem", private_key: "/srv/pw/key.tss2.pem" }, accounts: [account] });
+      for (const p of ["/srv/pw/cert.pem", "/srv/pw/key.tss2.pem", "/dev/tpmrm0", "/dev/tpm0"]) assert.ok(elsewhere.hidden.includes(p), p);
+      cfg = configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [account] });
+      assert.equal(cfg.rolesAnywhere.region, region);
+      assert.equal(cfg.accounts.length, 1, "no sso_start_url needed");
+      assert.ok(cfg.hidden.includes(cfg.home));
+      assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, role_arn: "PennyworthRolesAnywhere" }, accounts: [account] }), /role_arn/);
+      assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: { ...ra, region: "us-east-1" }, accounts: [account] }), /region/);
+      assert.throws(() => configure({ auth: "roles-anywhere", roles_anywhere: ra, accounts: [{ ...account, write_role: "AdministratorAccess" }] }), /sso_start_url/);
+      const both = configure({ auth: "roles-anywhere", roles_anywhere: ra, sso_start_url: "https://d-1.awsapps.com/start", sso_region: "ca-central-1", accounts: [{ ...account, write_role: "AdministratorAccess" }] });
+      const text = profilesConfig(both);
+      assert.match(text, /\[profile prod-api\.write\]\nsso_session = pennyworth\nsso_account_id = 111111111111\nsso_role_name = AdministratorAccess/, "writes stay with Identity Center");
+    } finally {
+      if (old === undefined) delete process.env.PENNYWORTH_CONFIG_DIR;
+      else process.env.PENNYWORTH_CONFIG_DIR = old;
+    }
+
+    const text = profilesConfig(cfg);
+    assert.match(text, /\[profile pennyworth-anywhere\]\ncredential_process = aws_signing_helper credential-process --certificate \S+certificate\.pem --private-key \S+key\.tss2\.pem --trust-anchor-arn arn:aws:rolesanywhere:\S+ --profile-arn \S+ --role-arn arn:aws:iam::999999999999:role\/PennyworthRolesAnywhere --region ca-central-1/);
+    assert.match(text, /\[profile prod-api\.read\]\nsource_profile = pennyworth-anywhere\nrole_arn = arn:aws:iam::111111111111:role\/PennyworthReadOnly\nrole_session_name = pennyworth\nregion = ca-central-1/);
+    assert.doesNotMatch(text, /sso|write/);
+    // credential_process goes through a shell: anything but plain path and ARN characters is refused.
+    for (const bad of ["/tmp/k.pem; curl x", "/tmp/$(id)", "/tmp/a b", "/tmp/`id`", "/tmp/a|b"]) {
+      assert.throws(() => profilesConfig({ ...cfg, rolesAnywhere: { ...cfg.rolesAnywhere, privateKey: bad } }), (e) => e.state === "refused", bad);
+    }
+
+    const work = mkdtempSync(join(tmpdir(), "pw-aws-ra-"));
+    const aws = { ...cfg, home: join(work, "home"), rolesAnywhere: { ...cfg.rolesAnywhere, certificate: join(work, "cert.pem"), privateKey: join(work, "key.tss2.pem") } };
+    const { exec, calls } = fakeAws({ "prod-api.read": { key: "RA" } });
+    await assert.rejects(roleCredentials({ aws, account: aws.accounts[0], kind: "read", exec }), (e) => e.state === "missing" && /aws-roles-anywhere\.sh/.test(e.message));
+    writeFileSync(aws.rolesAnywhere.certificate, "cert");
+    writeFileSync(aws.rolesAnywhere.privateKey, "tss2");
+    assert.equal((await roleCredentials({ aws, account: aws.accounts[0], kind: "read", exec })).accessKeyId, "AKIA-RA");
+    assert.deepEqual(calls[0].argv, ["aws", "configure", "export-credentials", "--profile", "prod-api.read", "--format", "process"]);
+    assert.equal(calls[0].env.HOME, aws.home);
+    const cases = [
+      ["Error when retrieving credentials from custom-process: AccessDeniedException: Untrusted signing certificate", "expired", /aws-roles-anywhere/],
+      ["Error when retrieving credentials from custom-process: open /dev/tpmrm0: permission denied", "unavailable", /TPM/],
+      ["An error occurred (AccessDenied) when calling the AssumeRole operation: not authorized to perform sts:AssumeRole", "refused", /PennyworthReadOnly in prod-api.*deployed/],
+    ];
+    for (const [error, state, message] of cases) {
+      await assert.rejects(roleCredentials({ aws, account: aws.accounts[0], kind: "read", exec: fakeAws({ "prod-api.read": { error } }).exec }), (e) => e.state === state && message.test(e.message), error);
+    }
+    const session = await awsSession({ aws, dir: join(work, "job"), exec });
+    try {
+      assert.equal(session.state, "ok");
+      assert.match(observeSection("Taylan", { aws: session }), /Pennyworth's own read-only role/);
+    } finally { session.done(); }
+  });
+
   it("writes Pennyworth's profiles: one SSO session, a read and a write profile per account", () => {
     const { aws } = setup();
     const text = profilesConfig(aws);

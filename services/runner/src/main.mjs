@@ -14,6 +14,7 @@ import { CAD_TOOLS, cadRuntime, isCadRole } from "./cad.mjs";
 import { ghRefusal, runGh } from "./ghread.mjs";
 import { isMaintainerRole, MAINTAINER_TOOLS, maintainerGhRefusal, maintainerInstructions } from "./maintainer.mjs";
 import { gcpSession } from "./gcp.mjs";
+import { monitorConfig, notesTool, pollReceipts, runCheck } from "./monitor.mjs";
 import { awsSession, checkAwsCommand, runAwsWrite, showCommand } from "./aws.mjs";
 import { linkFiles, mentionedFiles, outputs, shareable, shareOutputs, syncFiles } from "./files.mjs";
 import { changesSummary, defaultBranch, detectShells, ensureClone, ensureGuardHooks, git, remoteIsEmpty } from "./git.mjs";
@@ -107,6 +108,18 @@ async function poll() {
       () => log("supervisor pass started"),
       (err) => log("supervisor pass failed to start", { err: String(err.message ?? err).slice(0, 300) }),
     );
+  }
+  // The attack monitor's check (D-107), every monitor.interval_minutes while it's on; one at a time.
+  if (automation("monitor") && boardApi && !monitorRun && Date.now() - (Date.parse(state.get("monitor:last")) || 0) >= monitorConfig(cfg.monitor).intervalMinutes * 60_000) {
+    state.set("monitor:last", new Date().toISOString());
+    monitorRun = runCheck({ cfg, board: boardApi, runAgent, gcpSession, awsSession, repoHelper, log, logsDir, modelState: monitorModel })
+      .catch((err) => log("monitor check failed", { err: String(err.message ?? err).slice(0, 300) }))
+      .finally(() => (monitorRun = undefined));
+  }
+  // Emergency alerts waiting to be acknowledged on the phone, once a minute (D-107).
+  if (boardApi && Date.now() - lastReceiptCheck >= 60_000) {
+    lastReceiptCheck = Date.now();
+    await pollReceipts({ cfg, board: boardApi, log }).catch((err) => log("monitor receipts failed", { err: String(err.message ?? err).slice(0, 300) }));
   }
   // Merges you asked for (D-46), at most once a minute.
   if (Date.now() - lastMergeCheck >= 60_000) {
@@ -386,12 +399,17 @@ async function closeReviewedTasks() {
  */
 const configAutomation = (() => {
   const a = cfg.automation ?? {};
-  return { enabled: a.enabled === true, prWatches: a.pr_watches !== false, crossReview: a.cross_review !== false, followUps: a.follow_ups !== false, supervisor: a.supervisor !== false };
+  // The attack monitor (D-107) is off even with the rest on, until set true itself.
+  return { enabled: a.enabled === true, prWatches: a.pr_watches !== false, crossReview: a.cross_review !== false, followUps: a.follow_ups !== false, supervisor: a.supervisor !== false, monitor: a.monitor === true };
 })();
 let automationNow = configAutomation;
 let lastAutomationSync = 0;
-/** Whether a part of the automation is on: prWatches, crossReview, followUps or supervisor. */
-const automation = (part) => automationNow.enabled && automationNow[part] !== false;
+/** Whether a part of the automation is on: prWatches, crossReview, followUps, supervisor or monitor (only when set true: a board from before it doesn't say). */
+const automation = (part) => automationNow.enabled && (part === "monitor" ? automationNow.monitor === true : automationNow[part] !== false);
+// The check in flight, and the model this install turned out not to have (D-107).
+let monitorRun;
+const monitorModel = {};
+let lastReceiptCheck = 0;
 
 async function syncAutomation() {
   if (!boardApi || Date.now() - lastAutomationSync < 30_000) return;
@@ -1469,6 +1487,7 @@ async function allowPr(ctx, rows) {
  * words allow it. The results also go on the task, so every GitHub write is on record there.
  */
 async function agentPublish(ctx, command, args) {
+  if (command === "pr" && (args.head || args.base)) return prBetween(ctx, args);
   const only = (Array.isArray(args.branches) ? args.branches : [])
     .map((b) => ({ repo: normalizeRepo(String(b?.repo ?? ""))?.slug ?? "", branch: String(b?.branch ?? "") }))
     .filter((b) => b.repo && b.branch);
@@ -1478,6 +1497,74 @@ async function agentPublish(ctx, command, args) {
     check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command, ordered.map((r) => `${r.repo} \`${r.branch}\`${r.prUrl ? ` (PR ${r.prUrl})` : ""}`))),
   });
   return stripHidden(text).trim();
+}
+
+/**
+ * `pennyworth pr <org/repo> --head <branch> --base <branch> --title <title>`: a draft PR between two
+ * branches already on GitHub, such as a release branch into the default one (D-101). Nothing is pushed
+ * and neither branch is the task's own work, so it always needs the user's words; the title and
+ * description are the agent's, with the same checks as for its own PRs. An open PR between the two
+ * gets the new title and description instead.
+ */
+async function prBetween(ctx, args) {
+  const usage = "usage: pennyworth pr <org/repo> --head <branch> --base <branch> --title <title> [--body-file <file>]";
+  const slug = normalizeRepo(String(args.repo ?? ""))?.slug;
+  const head = String(args.head ?? "").trim();
+  const base = String(args.base ?? "").trim();
+  const title = String(args.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  const body = stripAttribution(args.body).slice(0, 60_000);
+  if (!slug || !head || !base || !title) throw new UserError(usage);
+  if (head === base) throw new UserError(`Not done: \`${head}\` can't be merged into itself.`);
+  const leak = leakIn(`${title}\n${body}`, { self: isMaintainerTask(ctx.issue.id) });
+  if (leak) throw new UserError(`Not done: the PR title or description mentions "${leak}". The repository's reviewers mustn't see internal names, tools, task numbers or local paths; reword it and run the command again.`);
+  const repo = (await workspaceRepos(ctx.workspace)).find((r) => r.slug.toLowerCase() === slug.toLowerCase());
+  if (!repo) throw new UserError(`Not done: ${slug} isn't in this task's workspace. Clone it first with \`pennyworth repo ${slug}\`.`);
+  if (!writable(repo.slug, ctx.issue.id)) throw new UserError(`Not done: \`${repo.slug}\` is outside your orgs (${cfg.allowed_orgs.join(", ")}), so it's read-only.`);
+  // GitHub's branches as they are now, not the workspace's: the PR is between those.
+  for (const b of [head, base]) {
+    if (!(await git(repo.path, "check-ref-format", "--branch", b).then(() => true, () => false))) throw new UserError(`Not done: \`${b}\` isn't a branch name.`);
+    await git(repo.path, "fetch", "--quiet", "origin", `+refs/heads/${b}:refs/remotes/origin/${b}`).catch(() => {
+      throw new UserError(`Not done: \`${b}\` isn't a branch on GitHub in ${repo.slug}.`);
+    });
+  }
+  const ahead = Number(await git(repo.path, "rev-list", "--count", `origin/${base}..origin/${head}`));
+  const open = await openPrBetween(repo.slug, head, base);
+  if (!ahead && !open) throw new UserError(`Not done: \`${base}\` already has everything on \`${head}\`, so there's nothing to open a PR for.`);
+  await allowWrite(ctx, "pr-between", [`${repo.slug} \`${head}\` into \`${base}\`${open ? ` (PR ${open})` : ""}`]);
+  const gh = await findRealGh();
+  let said;
+  if (open) {
+    await execFileP(gh, ["pr", "edit", open, "--title", title, ...(body ? ["--body", body] : [])], { cwd: repo.path }).catch((err) => {
+      throw new UserError(`couldn't update the PR. GitHub said: ${String(err.stderr || "gh pr edit failed").trim().slice(-400)}`);
+    });
+    log("pr description updated", { issue: ctx.issue.identifier, url: open });
+    said = `Updated the title${body ? " and description" : ""} of ${open} (\`${head}\` into \`${base}\`)`;
+  } else {
+    const { stdout } = await execFileP(gh, ["pr", "create", "--draft", "--repo", repo.slug, "--head", head, "--base", base, "--title", title, "--body", body], { cwd: repo.path }).catch((err) => {
+      // gh's error message repeats the whole command line (PR body included): show stderr only.
+      throw new UserError(`couldn't open the PR. GitHub said: ${String(err.stderr || "gh pr create failed").trim().slice(-400)}`);
+    });
+    const prUrl = stdout.trim().split("\n").pop();
+    // Watched like the agent's PRs, but not its own (`own-pr`): what it ships is others' work, which Linus doesn't review.
+    addWatch(ctx.issue.id, prUrl);
+    log("draft PR opened", { issue: ctx.issue.identifier, url: prUrl, head, base });
+    said = `Opened draft PR ${prUrl}: \`${head}\` into \`${base}\`, ${ahead} commit${ahead === 1 ? "" : "s"}`;
+  }
+  // On the task too, like every other GitHub write.
+  await pc.comment(ctx.issue.id, `${repo.slug}: ${said}.`).catch(() => {});
+  return `${said}.`;
+}
+
+/** The open PR from `head` into `base` in `repo`, if there is one. */
+async function openPrBetween(repo, head, base) {
+  const query = `head=${encodeURIComponent(`${repo.split("/")[0]}:${head}`)}&base=${encodeURIComponent(base)}`;
+  try {
+    const { stdout } = await execFileP(await findRealGh(), ["api", `repos/${repo}/pulls?${query}&state=open`]);
+    return JSON.parse(stdout)[0]?.html_url ?? null;
+  } catch (err) {
+    log("open pr lookup failed", { repo, head, base, err: String(err.stderr || err.message).slice(0, 300) });
+    return null;
+  }
 }
 
 /**
@@ -1879,7 +1966,7 @@ async function startJob({ issue, instructions, event = false }) {
     // one-hour token of the job's own (D-53).
     const runShells = observing && cfg.gcp.shell && !shells.includes(cfg.gcp.shell) ? [...shells, cfg.gcp.shell] : shells;
     gcp = observing
-      ? await gcpSession({ credentialsFile: cfg.gcp.credentialsFile, dir: join(cfg.stateDir, "gcloud", issue.identifier), project: cfg.gcp.projects[0], log: (m, f) => log(m, { issue: issue.identifier, ...f }) })
+      ? await gcpSession({ gcp: cfg.gcp, dir: join(cfg.stateDir, "gcloud", issue.identifier), project: cfg.gcp.projects[0], log: (m, f) => log(m, { issue: issue.identifier, ...f }) })
       : undefined;
     if (gcp && gcp.state !== "ok" && gcp.state !== "missing") log("gcp unavailable for the job", { issue: issue.identifier, state: gcp.state, detail: gcp.detail });
     // AWS for the same engines (D-59): read roles for the job; changes only through `pennyworth aws`.
@@ -1917,7 +2004,7 @@ async function startJob({ issue, instructions, event = false }) {
     const memoryText = await recallMemory(boardApi, { scope: memoryOf, engine: maint ? "openrouter" : engine.kind, log: (m, f) => log(m, { issue: issue.identifier, ...f }) });
     const memory = memoryText && (!resumed || state.get(`memory:${issue.id}`) !== memoryHash(memoryText)) ? memoryText : "";
     if (memoryText) state.set(`memory:${issue.id}`, memoryHash(memoryText));
-    // Private reads for Claude Code and Codex (D-48, D-51, D-57, D-64, D-69, D-82), and the Slack messages the task came from.
+    // Private reads for Claude Code and Codex (D-48, D-51, D-57, D-64, D-69, D-82, D-103), and the Slack messages the task came from.
     const observe = observing
       ? {
           grafana: existsSync(cfg.grafanaTokenFile),
@@ -1927,8 +2014,9 @@ async function startJob({ issue, instructions, event = false }) {
           cloudflare: existsSync(cfg.cloudflareTokenFile),
           jira: existsSync(cfg.jiraTokenFile),
           buildkite: existsSync(cfg.buildkiteTokenFile),
+          ashby: existsSync(cfg.ashbyTokenFile),
           sources: slackSources(`${full.description ?? ""}\n${parent?.description ?? ""}\n${instructions}`),
-          gcp: { state: gcp.state, detail: gcp.detail, projects: cfg.gcp.projects },
+          gcp: { state: gcp.state, detail: gcp.detail, projects: cfg.gcp.projects, serviceAccount: cfg.gcp.federation?.serviceAccount },
           aws: aws ? { state: aws.state, detail: aws.detail, accounts: aws.accounts, unavailable: aws.unavailable, writeRoles: aws.writeRoles } : undefined,
         }
       : undefined;
@@ -2550,6 +2638,11 @@ const repoHelper = startRepoHelper(async ({ issue, workspace }, raw) => {
   remember: agentRemember,
   propose: agentPropose,
   memory: agentMemory,
+  // Cliff's runs only (D-107): what earlier checks learned.
+  notes: (ctx, args) => {
+    if (!ctx.monitor || !boardApi) throw new Error("only the attack monitor's checks read these notes");
+    return notesTool(boardApi, args);
+  },
   gh: agentGh,
 });
 

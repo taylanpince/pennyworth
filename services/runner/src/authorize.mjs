@@ -18,6 +18,7 @@ export function describeAction(action, targets, { gapMinutes } = {}) {
   const list = targets.map((t) => `- ${t}`).join("\n");
   if (action === "push") return `push these branches to GitHub (a branch rewritten since its last push replaces that earlier version):\n${list}`;
   if (action === "pr") return `push these branches to GitHub and open a draft pull request for each (for a branch whose pull request is already open, rewrite that pull request's title and description instead):\n${list}`;
+  if (action === "pr-between") return `open a draft pull request on GitHub from one branch that is already there into another, such as a release branch into the main one, so that merging it ships what the first holds; nothing is pushed (for a pull request already open between them, rewrite its title and description instead):\n${list}`;
   if (action === "aws") return `run this AWS CLI command in the AWS account named, with the role named, which can change, restart or delete things there (a change to AWS, not a read):\n${list}`;
   if (action === "approve") return `approve these pull requests on GitHub, in the user's name, with an approving review that counts toward merging them:\n${list}`;
   if (action === "ready") return `take these draft pull requests out of draft, marking them ready for review, so their reviewers are asked to review them:\n${list}`;

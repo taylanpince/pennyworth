@@ -11,12 +11,14 @@ export const AutomationSchema = z
     crossReview: z.boolean(),
     followUps: z.boolean(),
     supervisor: z.boolean(),
+    // The attack monitor (D-107): off even with the rest on, until turned on itself. Older saves lack it.
+    monitor: z.boolean().default(false),
   })
   .strict();
 export type Automation = z.infer<typeof AutomationSchema>;
 
 /** Nothing set anywhere: everything off. */
-export const AUTOMATION_OFF: Automation = { enabled: false, prWatches: true, crossReview: true, followUps: true, supervisor: true };
+export const AUTOMATION_OFF: Automation = { enabled: false, prWatches: true, crossReview: true, followUps: true, supervisor: true, monitor: false };
 
 /** What the user chose in Settings, or undefined when they never did (the runner's config applies). */
 export function storedAutomation(store: Store): Automation | undefined {

@@ -67,8 +67,20 @@ jira:
 # never OpenRouter. buildkite-mcp on loopback (token: $PENNYWORTH_SECRETS_DIR/buildkite_mcp_token).
 buildkite:
   url: http://127.0.0.1:3130/mcp
+# Ashby, job applicants and their resumes, reads only, for Claude Code and Codex jobs only (D-103); never OpenRouter.
+# ashby-mcp's /mcp/read on loopback (token: $PENNYWORTH_SECRETS_DIR/ashby_mcp_read_token).
+ashby:
+  url: http://127.0.0.1:3131/mcp/read
 gcp:
-  credentials: ~/.config/pennyworth/gcloud/application_default_credentials.json
+  # user (default): scripts/gcloud-auth.sh, the user's own access with the prompt's read-only rule (D-53),
+  # and a 16-hour session. federation (D-105): Pennyworth's read-only service account, through Workload
+  # Identity Federation from the AWS hub role (needs aws.auth roles-anywhere); no sign-in, no expiry.
+  # scripts/gcp-federation.sh sets the Google side up and prints this block.
+  auth: user
+  # federation:
+  #   audience: //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/pennyworth/providers/aws-hub
+  #   service_account: pennyworth-reader@<project>.iam.gserviceaccount.com
+  credentials: ~/.config/pennyworth/gcloud/application_default_credentials.json   # user mode only
   # Projects jobs are told to start with; the first is gcloud's default.
   projects: []
   shell: pulumi                       # the devshell with gcloud, added to every Claude Code and Codex job
@@ -92,6 +104,23 @@ aws:
   # then run scripts/aws-auth.sh to enter its keys into Pennyworth's hidden AWS home.
   # read_role documents the IAM user's policy; it does not assume a role or restrict its permissions.
   # IAM mode does not support write_role. Jobs receive one-hour STS credentials, never the saved keys.
+  #
+  # Roles Anywhere mode (D-104, recommended on a server with a TPM): no access key and no expiring
+  # sign-in. The server's certificate, whose key is inside its TPM, opens the hub role, which assumes
+  # each account's read_role (PennyworthReadOnly from scripts/aws/pennyworth-reader.yaml). Set up with
+  # scripts/aws-roles-anywhere.sh; the three ARNs are the outputs of scripts/aws/pennyworth-hub.yaml.
+  # write_role still goes through Identity Center: keep sso_start_url and sso_region for it, or leave
+  # write_role out for reads only.
+  # auth: roles-anywhere
+  # roles_anywhere:
+  #   trust_anchor_arn: arn:aws:rolesanywhere:ca-central-1:123456789012:trust-anchor/…
+  #   profile_arn: arn:aws:rolesanywhere:ca-central-1:123456789012:profile/…
+  #   role_arn: arn:aws:iam::123456789012:role/PennyworthRolesAnywhere
+  #   # region: the trust anchor's (default)
+  #   # certificate: ~/.config/pennyworth/aws/roles-anywhere/certificate.pem   (default)
+  #   # private_key: ~/.config/pennyworth/aws/roles-anywhere/key.tss2.pem      (default; a TPM-wrapped key)
+  # accounts:
+  #   - { name: prod-api, id: "123456789012", region: ca-central-1, read_role: PennyworthReadOnly }
 
 # Reads plain-language requests (target repo, reference repos, mode, model) with a short Codex call.
 intake:
@@ -171,6 +200,22 @@ automation:
   cross_review: true       # Linus reviews the crew's PRs on another model
   follow_ups: true         # pennyworth later, and the task's Slack thread and Primer document
   supervisor: true         # Margaret reviews the whole board every two hours and assigns the crew (D-76)
+  monitor: false           # Cliff's attack monitor (D-107): off until set true, even with the rest on
+
+# The attack monitor (D-107): Cliff reads Cloudflare, Grafana, AWS and Google Cloud for attacks, a fresh
+# read-only session every interval, and learns from each check (the board keeps what it learned; only
+# what strengthens detection applies without you). Needs automation.monitor (or Settings → Automation).
+monitor:
+  interval_minutes: 30
+  deadline_minutes: 20
+  engine: codex
+  model: gpt-6.3-astra
+  fallback_model: gpt-6-astra    # when this install's Codex can't use the model
+  effort: medium
+  second_look: { engine: claude }  # a notable or attack verdict is checked again before anyone is woken; false to skip
+  board_url: ""                  # the board as your phone reaches it (https://<host>.ts.net), for the alert's link to the task
+# Phone alerts: set up Pushover in Settings → Attack monitor (your user key and an app token, checked with
+# Pushover and saved as pushover.json in the secrets folder; a test follows). A new attack is an emergency alert.
 
 # The crew's own PRs (docs/design/automation.md): new reviews and failed checks start the author's next
 # turn without you. Read-only GraphQL with your gh login; the turn's writes are checked as always, and

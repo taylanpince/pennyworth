@@ -12,11 +12,12 @@ import { CLI_REFUSED_FIELDS, cliMayWrite } from "./cli.js";
 import { AddAgentSchema, AssignSubtasksSchema, BadRequest, CreateSchema, MAX_SUBTASKS, ParentSchema, SubtaskSchema, EFFORTS, ENGINE_ADAPTER, type Engine, HandOverSchema, PassSchema, RUNNER_MARKER, UpdateSchema, CLI_WAKE, cliMarker, cliText, notUsersWords, assignees, buildBoard, commentView, displayText, executorOf, type Executor, paperclipUpdate, replyTarget, toCard, type Assignee } from "./board.js";
 import { FOR_OTHERS, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, isSubtask, mentionedAgents, partsToClose, subtaskCount, summaryOf, type DeliveredFrom } from "./crew.js";
 import { inNetworks } from "./config.js";
-import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
+import { GmailAttachmentSchema, INLINE_TYPES, MAX_FILE_BYTES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
 import { MergeSchema, mergedDescription } from "./merge.js";
 import { memoryRoutes } from "./memoryapi.js";
 import { statsRoutes } from "./statsapi.js";
-import { McpAuthFailed, type BuildkiteAuth, type ClickHouseAuth, type CloudflareAuth, type GleanAuth, type GrafanaAuth, type JiraAuth, type PrimerAuth } from "./mcpauth.js";
+import { monitorRoutes } from "./monitorapi.js";
+import { McpAuthFailed, type AshbyAuth, type BuildkiteAuth, type ClickHouseAuth, type CloudflareAuth, type GleanAuth, type GrafanaAuth, type JiraAuth, type PrimerAuth } from "./mcpauth.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
 import { Paperclip, PaperclipError, type Issue } from "./paperclip.js";
 import { TelegramAuthFailed, type TelegramAuth } from "./telegram.js";
@@ -63,6 +64,8 @@ export interface AppOptions {
   cloudflare?: CloudflareAuth;
   /** Buildkite sign-in state and sign-in (D-82); no banner and no sign-in without it. */
   buildkite?: BuildkiteAuth;
+  /** Ashby sign-in state and sign-in (D-103); no sign-in without it. */
+  ashby?: AshbyAuth;
   /** Jira and Confluence sign-ins, one per Atlassian account (D-69); no banner and no sign-in without it. */
   jira?: JiraAuth;
   /** Primer sign-in state and sign-in (D-66). */
@@ -89,7 +92,7 @@ type Caller = { kind: "local" } | { kind: "device"; session: Session } | { kind:
 const REF = /^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/;
 const RECENT_MS = 48 * 3_600_000;
 /** The OAuth proxies whose sign-in can also finish by pasting the callback address into Settings (D-92). */
-const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite"] as const;
+const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite", "ashby"] as const;
 
 // The page and its assets only. Remote images are blocked too (tracking pixels in email/Slack text).
 const SECURITY_HEADERS: Record<string, string> = {
@@ -507,19 +510,54 @@ export function createApp(opts: AppOptions): Server {
     const input = parse(UploadSchema, body);
     const data = decode(input.data);
     if (typeof data === "string") throw new BadRequest(data);
-    const name = safeName(input.name);
-    const type = fileType(input.type, name);
-    await pc.addAttachment(issue.id, name, type, data);
-    log.info({ issue: issue.identifier, type, bytes: data.length }, "file attached");
-    if (isPdf(type, name)) {
-      const text = await pdfText(data);
-      if (!text) log.warn({ issue: issue.identifier }, "no text in an attached PDF");
-      else
-        await pc
-          .addAttachment(issue.id, `${name}.txt`, "text/plain", Buffer.from(text, "utf8"))
-          .catch((err) => log.warn({ err: String(err.message ?? err).slice(0, 300), issue: issue.identifier }, "couldn't attach a PDF's text"));
-    }
+    await storeFile(issue, safeName(input.name), input.type, data);
     return issueView(issue.id);
+  }
+
+  /** Puts a file on a task; a PDF also gets its text as `<name>.txt`. Returns the file and its text version. */
+  async function storeFile(issue: { id: string; identifier: string }, name: string, givenType: string, data: Buffer) {
+    const type = fileType(givenType, name);
+    const file = await pc.addAttachment(issue.id, name, type, data);
+    log.info({ issue: issue.identifier, type, bytes: data.length }, "file attached");
+    let text: string | undefined;
+    if (isPdf(type, name)) {
+      const content = await pdfText(data);
+      if (!content) log.warn({ issue: issue.identifier }, "no text in an attached PDF");
+      else
+        text = await pc
+          .addAttachment(issue.id, `${name}.txt`, "text/plain", Buffer.from(content, "utf8"))
+          .then((a) => a.id)
+          .catch((err) => void log.warn({ err: String(err.message ?? err).slice(0, 300), issue: issue.identifier }, "couldn't attach a PDF's text"));
+    }
+    return { file, type, text };
+  }
+
+  /**
+   * An email's attachment onto an agent's part of a task (gmail_attachment_to_task): google-workspace-mcp
+   * reads it from Gmail, the board attaches it, so the file never passes through the agent (D-96).
+   * The tasks bridge checks the part is the calling agent's own.
+   */
+  async function gmailAttachment(ref: string, body: unknown) {
+    if (!opts.google) throw new HttpError(503, "Gmail isn't connected to the board (google_auth_token)");
+    const input = parse(GmailAttachmentSchema, body);
+    const { issue } = await ownIssue(ref);
+    if (!issue.assigneeAgentId || issue.status === "done" || issue.status === "cancelled") throw new HttpError(403, "only an agent's open part of a task takes email attachments");
+    let got;
+    try {
+      got = await opts.google.gmailAttachment(input);
+    } catch (err) {
+      throw new HttpError(err instanceof GoogleAuthFailed ? 422 : 502, `Gmail: ${String((err as Error).message).slice(0, 300)}`);
+    }
+    if (got.data.length > MAX_FILE_BYTES) throw new HttpError(422, "the attachment is larger than 10 MB");
+    const name = safeName(got.name);
+    const list = await pc.attachments(issue.id);
+    const same = list.find((a) => a.originalFilename === name && a.byteSize === got.data.length);
+    if (same) {
+      const text = list.find((a) => a.originalFilename === `${name}.txt`);
+      return { file: same.id, name, type: same.contentType, size: same.byteSize, account: got.account, already: true, ...(text ? { text_version: text.id } : {}) };
+    }
+    const { file, type, text } = await storeFile(issue, name, got.type, got.data);
+    return { file: file.id, name, type, size: got.data.length, account: got.account, ...(text ? { text_version: text } : {}) };
   }
 
   /** A task's file, for the user: downloaded, except plain images, which open in the browser. */
@@ -603,12 +641,15 @@ export function createApp(opts: AppOptions): Server {
   const mem = memoryRoutes({ paperclip: pc, memory: store.memory, log, fail: (status, message) => new HttpError(status, message) });
   // Stats (D-62): the runner's per-job usage, and the Stats view.
   const statsApi = statsRoutes({ paperclip: pc, stats: store.stats, memory: store.memory, timezone: opts.timezone, log });
+  // The attack monitor (D-107): Cliff's checks and knowledge.
+  const monitorApi = monitorRoutes({ monitor: store.monitor, pc, store, timezone: opts.timezone, log, fail: (status, message) => new HttpError(status, message) });
 
   // The tasks bridge (Assistant tools) and the runner (recurring runs), with the internal token (D-25).
   const internal: typeof routes = [
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/schedule$/, handle: async (m, body) => schedule(decodeURIComponent(m[1]!), body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/recurring$/, handle: async (m, body) => recurringChange(decodeURIComponent(m[1]!), body) },
     { method: "POST", path: /^\/internal\/issues\/([^/]+)\/merge$/, handle: async (m, body) => merge(decodeURIComponent(m[1]!), body) },
+    { method: "POST", path: /^\/internal\/issues\/([^/]+)\/gmail-attachment$/, handle: async (m, body) => gmailAttachment(decodeURIComponent(m[1]!), body) },
     {
       method: "POST",
       path: /^\/internal\/recurring\/claim$/,
@@ -658,7 +699,7 @@ export function createApp(opts: AppOptions): Server {
       path: /^\/internal\/runner\/activity$/,
       handle: async (_m, body) => {
         shared.runner = { ...parse(RunnerReportSchema, body), at: new Date().toISOString() };
-        // Settings asked for a fresh check of the laptop's sign-ins (Check now).
+        // Settings asked for a fresh check of the server's sign-ins (Check now).
         const checkConnections = Boolean(shared.checkHost);
         shared.checkHost = false;
         return { ok: true, ...(checkConnections ? { checkConnections } : {}) };
@@ -674,7 +715,7 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     {
-      // The runner's checks of the sign-ins made on the laptop (GitHub, Google Cloud, AWS, Primer, engines), for Settings.
+      // The runner's checks of the server's sign-ins (GitHub, Google Cloud, AWS, engines, Pushover), for Settings.
       method: "POST",
       path: /^\/internal\/runner\/connections$/,
       handle: async (_m, body) => {
@@ -725,6 +766,7 @@ export function createApp(opts: AppOptions): Server {
     ...mem.internal,
     ...(opts.calendar ? calendarRoutes({ paperclip: pc, log, fail: (status, message) => new HttpError(status, message) }) : []),
     ...statsApi.internal,
+    ...monitorApi.internal,
   ];
 
   const mode = opts.mode ?? "local";
@@ -895,7 +937,7 @@ export function createApp(opts: AppOptions): Server {
   const connectionFlows = new Map<string, { state: string; expires: number }>();
   async function connectionsNow(maxAgeMs: number) {
     const ask = <T,>(p: Promise<T> | undefined) => (p ? p.then((v) => v ?? null, () => null) : Promise.resolve(undefined));
-    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, calendar] = await Promise.all([
+    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby, calendar] = await Promise.all([
       ask(opts.google?.status(maxAgeMs)),
       ask(opts.telegram?.status(maxAgeMs)),
       ask(opts.slackAuth?.call("GET", "status") as Promise<{ configured?: boolean; connected?: boolean }> | undefined),
@@ -907,9 +949,10 @@ export function createApp(opts: AppOptions): Server {
       ask(opts.jira?.status(maxAgeMs)),
       ask(opts.primer?.status(maxAgeMs)),
       ask(opts.buildkite?.status(maxAgeMs)),
+      ask(opts.ashby?.status(maxAgeMs)),
       ask(opts.calendar ? calendarStatus(opts.calendar.url, opts.calendar.token) : undefined),
     ]);
-    const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite }).filter(([, v]) => v !== undefined));
+    const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby }).filter(([, v]) => v !== undefined));
     // After a board restart there's no report from the laptop yet: ask for one (the runner answers within 30 seconds).
     if (!shared.host) shared.checkHost = true;
     return {
@@ -945,7 +988,7 @@ export function createApp(opts: AppOptions): Server {
     {
       method: "POST", path: new RegExp(`^/api/connections/signin/(${SIGNIN_PROVIDERS.join("|")})$`),
       handle: async (m) => {
-        if (!signins.runnerOnline()) throw new HttpError(503, "The runner on the laptop isn't answering, so it can't start this sign-in. Check that pennyworth-runner is running.");
+        if (!signins.runnerOnline()) throw new HttpError(503, "The runner on the server isn't answering, so it can't start this sign-in. Check that pennyworth-runner is running.");
         return { session: signins.start(m[1] as SignInProvider) };
       },
     },
@@ -1344,6 +1387,7 @@ export function createApp(opts: AppOptions): Server {
     },
     ...mem.api,
     ...statsApi.api,
+    ...monitorApi.api,
   ];
 
   // Referenced tasks change rarely; a short cache keeps the brief cheap to render.
@@ -1424,7 +1468,7 @@ export function createApp(opts: AppOptions): Server {
   }
 
   /**
-   * Sign in to Glean (D-38), Grafana, ClickHouse (D-57), Cloudflare (D-64), Buildkite (D-82) or Jira (D-69, each sign-in adds an Atlassian
+   * Sign in to Glean (D-38), Grafana, ClickHouse (D-57), Cloudflare (D-64), Buildkite (D-82), Ashby (D-103) or Jira (D-69, each sign-in adds an Atlassian
    * account): /<service>/connect sends the browser to
    * the service's sign-in, which sends it back to the callback, and the proxy keeps the token. On the
    * laptop's loopback address only, like Google's Reconnect: the sign-in client is registered for that
@@ -1439,6 +1483,7 @@ export function createApp(opts: AppOptions): Server {
     jira: { name: "Jira", secret: "jira_auth_token", connect: "/jira/connect", callback: "/jira/callback" },
     primer: { name: "Primer", secret: "primer_auth_token", connect: "/primer/connect", callback: "/primer/callback" },
     buildkite: { name: "Buildkite", secret: "buildkite_auth_token", connect: "/buildkite/connect", callback: "/buildkite/callback" },
+    ashby: { name: "Ashby", secret: "ashby_auth_token", connect: "/ashby/connect", callback: "/ashby/callback" },
   } as const;
   const signInFor = (path: string) => (Object.keys(SIGN_INS) as (keyof typeof SIGN_INS)[]).find((k) => SIGN_INS[k].connect === path || SIGN_INS[k].callback === path);
 

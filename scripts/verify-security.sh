@@ -168,6 +168,14 @@ while IFS=$'\t' read -r c mounts ports privileged secopt capdrop netmode; do
       [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
         && pass "jira-mcp: only its own token directory mounted" || fail "jira-mcp has unexpected mounts: $mounts"
       ;;
+    *ashby-mcp*)
+      # Loopback only, for the runner's jobs: /mcp/read with its own token, reads only (D-51, D-103).
+      [ "$ports" = '{"8095/tcp":[{"HostIp":"127.0.0.1","HostPort":"3131"}]}' ] \
+        && pass "ashby-mcp: published on 127.0.0.1:3131 only" || fail "ashby-mcp ports are not loopback 3131 only"
+      [ -z "$live" ] || read_split ashby 3131
+      [ "$(echo "$mounts" | tr ';' '\n' | grep -c '|/state|')" = "1" ] && ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -v '|/state|' | grep -q . \
+        && pass "ashby-mcp: only its own token directory mounted" || fail "ashby-mcp has unexpected mounts: $mounts"
+      ;;
     *github-mcp*)
       [ "$ports" = "{}" ] && pass "github-mcp: no published ports" || fail "github-mcp publishes ports"
       ! echo "$mounts" | tr ';' '\n' | grep -v '/run/secrets' | grep -q . \
@@ -247,6 +255,10 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # The Writer drafts too (D-60); never the scouts, which read untrusted messages unattended.
   bad_drafters="$(for w in $drafters; do case "$w" in assistant:|writer:) ;; *) printf '%s ' "$w" ;; esac; done)"
   [ -z "$bad_drafters" ] && pass "$a: Slack drafts disabled or limited to the Assistant and the Writer" || fail "$a: Slack drafts allowed for: $drafters"
+  # Email attachments onto a task (D-100): the Assistant and the Writer, who read Gmail already; never the scouts.
+  gatt="$(awk '/^  [a-z0-9-]+:$/{agent=$1} /gmail_attachment_to_task/{print agent}' "$a" | sort -u | tr '\n' ' ')"
+  bad_gatt="$(for w in $gatt; do case "$w" in assistant:|writer:) ;; *) printf '%s ' "$w" ;; esac; done)"
+  [ -z "$bad_gatt" ] && pass "$a: email attachments onto tasks limited to the Assistant and the Writer" || fail "$a: gmail_attachment_to_task given to: $gatt"
   # ClickHouse (D-57): production data for the Assistant only, never the scouts that read untrusted messages unattended.
   ch_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("clickhouse")).map(([k])=>k+": ").sort().join(""))' "$a")"
   { [ -z "$ch_agents" ] || [ "$ch_agents" = "assistant: " ]; } && pass "$a: ClickHouse is disabled or limited to the Assistant" || fail "$a: ClickHouse given to: $ch_agents"
@@ -260,6 +272,10 @@ for a in config/paperclip.yaml config/paperclip.example.yaml; do
   # with it lists its tools, and only the Assistant's list has writes.
   jira_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); const W=/^(createJiraIssue|editJiraIssue|transitionJiraIssue|addOrEditJiraIssueComment|executeWrite|executeDestructive)$/; process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("jira")).map(([k,a])=>{const t=a.enabled_tools?.jira; return k+(Array.isArray(t)?(t.some(n=>W.test(n))?"=writes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
   { [ -z "$jira_agents" ] || [ "$jira_agents" = "assistant=writes writer=reads " ] || [ "$jira_agents" = "assistant=writes " ]; } && pass "$a: Jira is disabled, or the Assistant's (with writes) and the Writer's (reads only)" || fail "$a: Jira given to: $jira_agents"
+  # Ashby (D-103): candidates' personal data, for the Assistant (reads and notes) and the Writer (reads only), never the
+  # scouts; every agent with it lists its tools, and only the Assistant's list has the note.
+  ashby_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).includes("ashby")).map(([k,a])=>{const t=a.enabled_tools?.ashby; return k+(Array.isArray(t)?(t.includes("add_note_to_candidate")?"=notes":"=reads"):"=all")+" "}).sort().join(""))' "$a")"
+  { [ -z "$ashby_agents" ] || [ "$ashby_agents" = "assistant=notes writer=reads " ] || [ "$ashby_agents" = "assistant=notes " ]; } && pass "$a: Ashby is disabled, or the Assistant's (with notes) and the Writer's (reads only)" || fail "$a: Ashby given to: $ashby_agents"
   # The calendar (D-90): writes on the user's word, for the Assistant only, never the scouts or the Writer.
   cal_agents="$(node -e 'const fs=require("node:fs"),yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(Object.entries(c.agents??{}).filter(([,a])=>(a.mcp_servers??[]).some(n=>/^calendar/.test(n))).map(([k])=>k+": ").sort().join(""))' "$a")"
   { [ -z "$cal_agents" ] || [ "$cal_agents" = "assistant: " ]; } && pass "$a: calendar writes are disabled or limited to the Assistant" || fail "$a: calendar writes given to: $cal_agents"
@@ -279,6 +295,13 @@ grep -q '^    \.\.\.mem\.internal,$' services/board/src/app.ts && grep -q '^    
   && grep -q 'const gate = await rememberGate(pc, issue, input.comment);' services/board/src/memoryapi.ts && grep -q 'status: gate.ok ? "active" : "proposed",' services/board/src/memoryapi.ts \
   && grep -q 'memoryScope = key && typeof me?.metadata?.persona?.name === "string" ? key : null;' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs && grep -q 'scope: await crewMemoryScope()' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs \
   && pass "board: agents' memory routes are internal-only, a remember is active only through the gate, and scopes come from code" || fail "board: memory routes, the remember gate or the bridge's scope changed"
+# Email attachments (D-100): google-workspace-mcp reads them for the board alone (its token, not the MCP's), with Gmail's
+# messages.get and attachments.get only, and the bridge asks for the agent's own part.
+grep -qF 'if (url.pathname === "/gmail/attachment") {' services/google-workspace-mcp/src/main.ts \
+  && [ "$(sed -n '/if (url.pathname === "\/gmail\/attachment") {/,/^  }/p' services/google-workspace-mcp/src/main.ts | grep -c 'authorized(req, authToken)')" = 1 ] \
+  && ! grep -nE 'method: *"(POST|PUT|PATCH|DELETE)"' services/google-workspace-mcp/src/workspace.ts services/google-workspace-mcp/src/accounts.ts >/dev/null \
+  && grep -qF 'if (!(await isOwnPart(current))) throw new Error("email attachments can only be put on your own part' services/paperclip-tasks-mcp/paperclip-tasks-mcp.mjs \
+  && pass "google-workspace-mcp: email attachments go to the board only, read-only; the bridge puts them on the agent's own part" || fail "google-workspace-mcp: the email attachment route or the bridge's check changed"
 # The session can do anything the account can: every request goes through the guard, which allows reads only (D-37).
 grep -q 'guard(client, allowed' services/telegram-mcp/src/reader.ts && grep -q 'readingClient(' services/telegram-mcp/src/main.ts \
   && pass "telegram-mcp: the reading client is wrapped in the request guard" || fail "telegram-mcp: request guard not wired in"
@@ -334,6 +357,17 @@ grep -qF '.refine((u) => u.startsWith("https://"), "https links only")' services
   && grep -q 'const server = buildServer(read ? readOnly(allowlist) : allowlist);' services/jira-mcp/src/main.ts \
   && grep -q 'jiraTokenFile: join(secrets, "jira_mcp_read_token")' services/runner/src/config.mjs \
   && pass "jira-mcp asks for Jira read/search/write and Confluence reads only, never exposes deletes, worklogs or Confluence writes, and jobs get reads only (services/jira-mcp/src/policy.ts)" || fail "jira-mcp: scopes, the sign-in check, the tool lists or the read split changed"
+# Ashby (D-103): its one scope reads and writes, so the tool lists are the boundary: the sign-in asks for Ashby's own
+# scopes and refuses one granted more, a note on a candidate is the one write (/mcp only), nothing that moves, archives,
+# adds or contacts a candidate is ever exposed, and jobs get /mcp/read.
+[ "$(sed -n 's/^export const SCOPES = \[\(.*\)\];/\1/p' services/ashby-mcp/src/policy.ts | tr -d '" ')" = "openid,mcp,offline_access" ] \
+  && grep -q 'const extra = granted ? extraScopes(granted) : \[\];' services/ashby-mcp/src/signin.ts \
+  && [ "$(sed -n 's/^export const WRITE_TOOLS = \[\(.*\)\];/\1/p' services/ashby-mcp/src/policy.ts | tr -d '" ')" = "add_note_to_candidate" ] \
+  && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/ashby-mcp/src/policy.ts | grep -qE '"(create|change|consider|archive|move|delete|update|add|send|submit)' \
+  && grep -qF 'const NEVER = /(create|change|consider|archive|move|delete|remove|update|edit|send|email|schedul(e|ing)_|offer|submit_|reject|hire|transfer|merge|add_(?!note_to_candidate$))/i;' services/ashby-mcp/src/policy.ts \
+  && grep -q 'const server = buildServer(read ? readOnly(allowlist) : allowlist);' services/ashby-mcp/src/main.ts \
+  && grep -q 'ashbyTokenFile: join(secrets, "ashby_mcp_read_token")' services/runner/src/config.mjs \
+  && pass "ashby-mcp asks for Ashby's own scopes only, exposes reads and notes on candidates only, and jobs get reads only (services/ashby-mcp/src/policy.ts)" || fail "ashby-mcp: scopes, the sign-in check, the tool lists or the read split changed"
 # Engineer jobs' Google Cloud (D-53): the user's own access, read-only by the prompt's rule; jobs get a
 # one-hour access token only, never the sign-in's refresh token.
 grep -q '\*\*Read only:\*\* describe, list, get, read and get-iam-policy commands' services/runner/src/prompt.mjs \
@@ -368,6 +402,36 @@ echo "$iam_auth" | grep -q 'kind !== "read" || account.writeRole' \
   && echo "$iam_auth" | grep -q '"get-session-token", "--duration-seconds", "3600"' \
   && grep -q 'cfg.aws?.auth ?? "sso"' services/runner/src/config.mjs \
   && pass "runner: IAM is opt-in, read-only, account-checked, and gives jobs one-hour session credentials" || fail "runner: optional IAM authentication lost a boundary"
+# Roles Anywhere (D-104): the TPM-held certificate mints read roles only, and jobs reach neither the key
+# file, the certificate nor the TPM device (a job that reached both could sign with the key).
+grep -qF 'aws.auth === "roles-anywhere" && kind === "read" ? aws.rolesAnywhere : undefined' services/runner/src/aws.mjs \
+  && grep -qF '...(anywhere ? [anywhere.certificate, anywhere.privateKey, ...TPM_DEVICES] : [])' services/runner/src/config.mjs \
+  && grep -qF 'export const TPM_DEVICES = ["/dev/tpmrm0", "/dev/tpm0"];' services/runner/src/config.mjs \
+  && ! grep -q 'credential_process' services/runner/src/engines.mjs \
+  && pass "runner: Roles Anywhere signs for read roles only, and jobs can't reach the TPM key or device" || fail "runner: Roles Anywhere lost a boundary (D-104)"
+# Google Cloud through federation (D-105): only on top of Roles Anywhere; the runner alone signs for the
+# hub role, and a job gets nothing but the service account's one-hour token in its gcloud config.
+grep -qF 'lifetime: "3600s"' services/runner/src/gcp.mjs \
+  && grep -qF 'if (!anywhere) throw new Error("gcp.auth federation needs aws.auth roles-anywhere' services/runner/src/config.mjs \
+  && ! grep -qE 'federatedToken|callerIdentityToken|aws_signing_helper' services/runner/src/engines.mjs services/runner/src/prompt.mjs \
+  && pass "runner: Google Cloud federation hands jobs a one-hour service account token only (D-105)" || fail "runner: Google Cloud federation lost a boundary (D-105)"
+# The attack monitor (D-107): Cliff reads attacker-written logs, so it gets no write tool, no repository,
+# only Grafana and Cloudflare of the private reads, and `notes` (the board's knowledge) is its alone. What
+# it learned is judged on the board: only what strengthens detection applies without the user.
+grep -qF 'export const MONITOR_TOOLS = ["notes"];' services/runner/src/monitor.mjs \
+  && grep -qF 'allowedTools: MONITOR_TOOLS, onlyRepo: NO_REPOSITORY' services/runner/src/monitor.mjs \
+  && grep -qF 'onlyReads: ["grafana", "cloudflare"], primerEnabled: false' services/runner/src/monitor.mjs \
+  && grep -qF 'if (!ctx.monitor || !boardApi) throw new Error("only the attack monitor' services/runner/src/main.mjs \
+  && grep -qF 'part === "monitor" ? automationNow.monitor === true' services/runner/src/main.mjs \
+  && grep -qF 'export const WEAKENING = ["benign"] as const;' services/board/src/monitor.ts \
+  && grep -qF '(why ? out.proposed : out.applied).push(' services/board/src/monitor.ts \
+  && pass "monitor: Cliff reads only (no write tools, no repository, Grafana and Cloudflare), and only learnings that strengthen detection apply without the user (D-107)" || fail "monitor: Cliff's limits or the learning rule changed (D-107)"
+# Phone alerts (D-107): Pushover is a new unattended write to an outside service, so one module talks to
+# it, sending only the text the board built (no log text: phoneText), and nothing else anywhere calls it.
+[ "$(grep -rlI 'api\.pushover\.net' services scripts --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=test | sort | tr '\n' ' ')" = "services/runner/src/notify.mjs " ] \
+  && grep -qF 'alert("emergency", "incident", `ATTACK: ${phoneText(a.finding.title)} · ${issue.identifier}`' services/board/src/monitoralerts.ts \
+  && grep -qF 'while (/<!--|-->/.test(out)) out = out.replace(/<!--|-->/g, "");' services/board/src/monitor.ts \
+  && pass "monitor: only services/runner/src/notify.mjs calls Pushover, with text the board built; log text loses its markers (D-107)" || fail "monitor: something else calls Pushover, or the alert text or marker stripping changed (D-107)"
 line_of() { echo "$aws_tool" | grep -n "$1" | head -1 | cut -d: -f1; }
 [ -n "$(line_of 'checkAwsCommand(argv)')" ] && [ "$(line_of 'checkAwsCommand(argv)')" -lt "$(line_of 'await allowWrite(ctx, "aws"')" ] && [ "$(line_of 'await allowWrite(ctx, "aws"')" -lt "$(line_of 'await runAwsWrite(')" ] \
   && echo "$aws_tool" | grep -q 'if (!observes(ctx.kind))' \
@@ -442,12 +506,13 @@ grep -qF 'export const MAINTAINER_TOOLS = ["gh", "status", "push", "pr", "engine
   && pass "runner: the maintainer reads nothing private, works in its one repository (gh and fetches too), never merges, and is never the supervisor's (D-88)" \
   || fail "runner: what the maintainer can read, reach or do changed"
 tools="$(grep -oE '^export const TOOLS = \[[^]]*\]' services/runner/src/repohelper.mjs)"
-[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory"]' ] \
+[ "$tools" = 'export const TOOLS = ["repo", "gh", "status", "push", "pr", "merge", "approve", "ready", "engine", "primer", "pass", "ask", "later", "share", "aws", "reset", "cleanup", "task", "tasks", "remember", "propose", "memory", "notes"]' ] \
   && [ "$(awk '/^async function agentTasks?\(/,/^}/' services/runner/src/main.mjs | grep -c '^  requireTaskReads(ctx);')" = 2 ] \
   && grep -q 'check: (ordered) => (command === "pr" ? allowPr(ctx, ordered) : allowWrite(ctx, command,' services/runner/src/main.mjs \
   && grep -q '^  if (!ownWork(rows) || fromOthers(ctx.issue.id)) return allowWrite(ctx, "pr",' services/runner/src/main.mjs \
   && grep -q '&& !fromOthers(ctx.issue.id);$' services/runner/src/main.mjs \
   && [ "$(grep -c 'own-pr:' services/runner/src/main.mjs)" = 4 ] && [ "$(grep -c 'state.set(`own-pr:${prUrl}`, issue.id);' services/runner/src/main.mjs)" = 1 ] \
+  && [ "$(awk '/^async function prBetween/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "pr-between"' | cut -d: -f1)" -lt "$(awk '/^async function prBetween/,/^}/' services/runner/src/main.mjs | grep -nE '"pr", "(edit|create)"' | head -1 | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "merge"' | cut -d: -f1)" -lt "$(awk '/^async function agentMerge/,/^}/' services/runner/src/main.mjs | grep -n 'ctx.merge = ' | cut -d: -f1)" ] \
   && [ "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'await allowWrite(ctx, "primer"' | cut -d: -f1)" -lt "$(awk '/^async function agentPrimer/,/^}/' services/runner/src/main.mjs | grep -n 'savePrimer(' | head -1 | cut -d: -f1)" ] \
   && grep -q '^export function authorizePrompt({ user, action, aws = false, pr = false, earlier = \[\], recent = \[\], lastReply = "" })' services/runner/src/authorize.mjs \

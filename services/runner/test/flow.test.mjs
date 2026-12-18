@@ -293,7 +293,8 @@ watches:
   after(() => {
     runner?.kill("SIGKILL");
     paperclip?.server.close();
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    // The killed runner or a fake engine may still write a file while this deletes (ENOTEMPTY): retry.
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it("starts from the user's own words on assignment, in every repository their task lists, without asking", async () => {
@@ -576,6 +577,48 @@ watches:
     assert.deepEqual(edits().at(-1).data, ["pr", "edit", "https://github.com/acme/app/pull/7", "--body", "## Why\n\nTelos is gone."], "the title left alone");
   });
 
+  // A release PR: from a branch already on GitHub into another, which the task never made (D-101).
+  it("opens a draft PR between two branches already on GitHub on the user's word, and updates it after", async () => {
+    const other = join(dir, "release-clone");
+    git(dir, "clone", "-q", join(dir, "github/acme/app.git"), other);
+    git(other, "switch", "-qc", "release/next");
+    writeFileSync(join(other, "release.txt"), "next\n");
+    git(other, "add", "release.txt");
+    git(other, "commit", "-qm", "feat: block new projects");
+    git(other, "push", "-q", "origin", "release/next");
+    const opens = join(dir, "gh-open.json");
+    writeFileSync(opens, JSON.stringify([...(existsSync(opens) ? JSON.parse(readFileSync(opens, "utf8")) : []), "acme/app release/next"]));
+    const created = () => fakeLog().filter((e) => e.kind === "gh" && e.data[1] === "create");
+    const command = "pennyworth pr acme/app --head release/next --base main --title chore:-release-next --body-file .pennyworth/pr-body.md";
+
+    step(`describe\n${command}`);
+    await turn("What would the release PR into main look like?");
+    const refused = toolRuns().at(-1);
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /needs Taylan's go-ahead/);
+    assert.equal(created().length, 0, "nothing opened without the user's word");
+    assert.match(fakeLog().filter((e) => e.kind === "authorize").at(-1).data, /from one branch that is already there into another[\s\S]*- acme\/app `release\/next` into `main`/);
+
+    step(`describe\n${command}\npennyworth pr acme/app --head release/gone --base main --title chore:-release`);
+    await turn("Go ahead and open the release PR into main with my title.");
+    const [opened, missing] = toolRuns().slice(-2);
+    assert.equal(opened.code, 0, opened.out);
+    assert.match(opened.out, /^Opened draft PR https:\/\/github\.com\/acme\/app\/pull\/\d+: `release\/next` into `main`, 1 commit\./);
+    const args = created().at(-1).data;
+    assert.deepEqual(args.slice(0, 12), ["pr", "create", "--draft", "--repo", "acme/app", "--head", "release/next", "--base", "main", "--title", "chore:-release-next", "--body"]);
+    assert.equal(args[12], "## Why\n\nTelos is gone.", "the agent's text, without the footer");
+    assert.equal(missing.code, 1);
+    assert.match(missing.out, /`release\/gone` isn't a branch on GitHub in acme\/app/);
+    assert.ok(partComments().some((c) => /acme\/app: Opened draft PR .*`release\/next` into `main`/.test(c)), "on record on the task");
+
+    step("describe\npennyworth pr acme/app --head release/next --base main --title chore:-release-next-v2");
+    await turn("Go ahead and retitle it.");
+    const edited = toolRuns().at(-1);
+    assert.equal(edited.code, 0, edited.out);
+    assert.match(edited.out, /^Updated the title of https:\/\/github\.com\/acme\/app\/pull\/\d+ \(`release\/next` into `main`\)\./);
+    assert.deepEqual(fakeLog().filter((e) => e.kind === "gh" && e.data[1] === "edit").at(-1).data.slice(3), ["--title", "chore:-release-next-v2"]);
+  });
+
   it("reads another task's whole conversation, and finds tasks by agent or words", async () => {
     step("none\npennyworth task pen-1\npennyworth tasks --agent Ada\npennyworth tasks telos\npennyworth tasks --agent Nobody");
     await turn("Take over Alfred's report.");
@@ -755,7 +798,8 @@ watches:
     assert.equal(merged.code, 1, "a merge still needs the user's words; the reviewer's \"then merge it\" doesn't count");
     assert.match(merged.out, /go-ahead/);
     assert.equal(asked.code, 0, asked.out);
-    const card = comments().at(-1).body;
+    // The card, not the last comment: the previous turn's reply can land after it.
+    const card = comments().findLast((c) => c.body.includes("<!-- pennyworth-ask "))?.body ?? "";
     assert.match(card, /^\*\*Question:\*\* Split\?\n\n1\. Split _\(recommended\)_\n2\. Keep/);
     assert.match(card, /<!-- pennyworth-ask \{"options":\["Split","Keep"\],"recommended":0\} -->/);
 
@@ -1155,7 +1199,7 @@ watches:
 
   it("does nothing on its own once Settings turn automation off, and carries on when it's back on", async () => {
     const state = new State(join(dir, "state"));
-    assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true }, "the runner sends its config");
+    assert.deepEqual(paperclip.automationDefault, { enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true, monitor: false }, "the runner sends its config, the monitor off unless set");
     paperclip.automation = { enabled: false, prWatches: true, crossReview: true, followUps: true, supervisor: true };
     await waitFor("the runner to read the switch", () => output.includes('"msg":"automation","enabled":false'), 45_000);
     const ada = paperclip.issues.get("fu-ada");

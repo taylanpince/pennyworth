@@ -204,6 +204,26 @@ export class Workspace {
     };
   }
 
+  /**
+   * One attachment of a message, by its MIME part id (from gmail_read_thread). The name and type
+   * come from the message, never the caller. Read-only: messages.get and attachments.get.
+   */
+  async gmailAttachment(messageId: string, partId: string): Promise<{ message_id: string; part: string; name: string; type: string; data: Buffer }> {
+    const base = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(messageId)}`;
+    const m = await this.g.get<GmailMessage>(base, { format: "full" });
+    const p = attachmentPart(m.payload, partId);
+    if (!p) throw new Error(`that message has no attachment with part ${partId} (see gmail_read_thread)`);
+    if ((p.body?.size ?? 0) > MAX_ATTACHMENT_BYTES) throw new Error(`${p.filename} is larger than 10 MB`);
+    let raw = p.body?.data;
+    if (!raw && p.body?.attachmentId) {
+      raw = (await this.g.get<{ data?: string }>(`${base}/attachments/${encodeURIComponent(p.body.attachmentId)}`)).data;
+    }
+    const data = raw ? b64urlBytes(raw) : Buffer.alloc(0);
+    if (!data.length) throw new Error(`${p.filename} is empty`);
+    if (data.length > MAX_ATTACHMENT_BYTES) throw new Error(`${p.filename} is larger than 10 MB`);
+    return { message_id: m.id, part: partId, name: p.filename!, type: p.mimeType ?? "application/octet-stream", data };
+  }
+
   async readFile(id: string, maxChars = 400_000): Promise<{ file: DriveFile; text: string; truncated: boolean }> {
     const file = await this.g.get<DriveFile>(`${DRIVE}/files/${encodeURIComponent(id)}`, {
       fields: "id,name,mimeType,modifiedTime,createdTime,version,webViewLink,size",
@@ -223,12 +243,13 @@ export class Workspace {
 
 // ---------------------------------------------------------------- Gmail (read-only)
 
-interface GmailPart { mimeType?: string; filename?: string; body?: { data?: string; size?: number }; parts?: GmailPart[]; headers?: { name: string; value: string }[] }
+export interface GmailPart { partId?: string; mimeType?: string; filename?: string; body?: { data?: string; size?: number; attachmentId?: string }; parts?: GmailPart[]; headers?: { name: string; value: string }[] }
 interface GmailMessage { id: string; threadId: string; labelIds?: string[]; snippet?: string; internalDate?: string; payload?: GmailPart }
 
 const header = (m: GmailMessage, name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value;
 
-const b64url = (data: string) => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+const b64urlBytes = (data: string) => Buffer.from(data.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+const b64url = (data: string) => b64urlBytes(data).toString("utf8");
 
 /** Plain-text body of a message: text/plain preferred, else HTML with tags stripped. */
 export function messageText(part: GmailPart | undefined): string {
@@ -247,15 +268,38 @@ export function messageText(part: GmailPart | undefined): string {
   return html ? html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "").replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\n{3,}/g, "\n\n") : "";
 }
 
-function attachments(part: GmailPart | undefined): string[] {
-  const out: string[] = [];
+export interface GmailAttachmentInfo {
+  /** The MIME part's id ("1", "2.1"): stable, unlike Gmail's attachmentId, which changes on every read. */
+  part: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+/** A message's attachments (every part with a file name), for gmail_attachment_to_task. */
+export function attachments(part: GmailPart | undefined): GmailAttachmentInfo[] {
+  const out: GmailAttachmentInfo[] = [];
   const walk = (p: GmailPart) => {
-    if (p.filename) out.push(p.filename);
+    if (p.filename && p.partId) out.push({ part: p.partId, name: p.filename, type: p.mimeType ?? "application/octet-stream", size: p.body?.size ?? 0 });
     for (const c of p.parts ?? []) walk(c);
   };
   if (part) walk(part);
   return out;
 }
+
+/** The attachment part with this id, or undefined. */
+export function attachmentPart(part: GmailPart | undefined, partId: string): GmailPart | undefined {
+  if (!part) return undefined;
+  if (part.partId === partId && part.filename) return part;
+  for (const c of part.parts ?? []) {
+    const found = attachmentPart(c, partId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Gmail's limit on what one attachment may be here: Paperclip takes 10 MB a file. */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 // ---------------------------------------------------------------- Google Docs (tabs)
 

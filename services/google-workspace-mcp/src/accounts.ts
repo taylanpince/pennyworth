@@ -150,6 +150,11 @@ export class MultiWorkspace {
     return results.sort((a, b) => String((b as Record<string, unknown>).date ?? "").localeCompare(String((a as Record<string, unknown>).date ?? "")));
   }
 
+  /** One attachment, from the account that has the message (gmail_attachment_to_task via the board). */
+  gmailAttachment(messageId: string, part: string, account?: string) {
+    return this.firstThat(account, (w) => w.gmailAttachment(messageId, part));
+  }
+
   async gmailThread(id: string, maxChars?: number, account?: string) {
     const t = await this.firstThat(account, (w) => w.gmailThread(id, maxChars));
     return { ...t, link: gmailLink(String(t.id ?? id), t.account) };
