@@ -2,8 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { MonitorStore, type CheckReport } from "../src/monitor.js";
-import { CAPS, fingerprint, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, settle, sweep } from "../src/monitoralerts.js";
+import { CAPS, campaignKeys, fingerprint, inQuietHours, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, quietHours, settle, sweep } from "../src/monitoralerts.js";
 import { Store } from "../src/store.js";
+import { UNTIL_RESUMED } from "../src/monitorapi.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
 
 const T0 = Date.parse("2026-12-17T12:00:00Z");
@@ -165,6 +166,15 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect(r2.alerts).toEqual([]);
   });
 
+  it("stays off the phone until resumed, however long that is", async () => {
+    const h = harness();
+    h.monitor.setMeta("paused_until", UNTIL_RESUMED);
+    h.advance(400 * 86_400_000);
+    const r = await h.run(check("attack", [finding()]));
+    expect(r.opened).toHaveLength(1);
+    expect(r.alerts).toEqual([]);
+  });
+
   it("stays off the phone while paused, but still opens the task", async () => {
     const h = harness();
     h.monitor.setMeta("paused_until", new Date(T0 + 3_600_000).toISOString());
@@ -237,5 +247,61 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     const h = harness();
     expect(plan({ check: { ...h.monitor.checks(1)[0]!, status: "done" } as never, incidents: [], now: T0 })).toEqual([]);
     expect(MONITOR_MARKER).toBe("<!-- pennyworth-monitor -->");
+  });
+
+  // T0 is 15:00 in Istanbul; 23:30 there is 8.5 hours later.
+  const NIGHT = 8.5 * 3_600_000;
+
+  it("keeps quiet hours: a new incident waits for the morning, an escalation still rings", async () => {
+    const h = harness();
+    h.advance(NIGHT);
+    let r = await h.run(check("attack", [finding()]));
+    expect(r.opened).toEqual(["PEN-101"]);
+    expect(r.alerts).toEqual([]);
+    h.advance(61 * 60_000);
+    r = await h.run(check("attack", [finding({ vectors: ["otp-bruteforce", "edge-bypass"] })]));
+    expect(r.alerts.map((a) => a.message)).toEqual(["ATTACK ESCALATED: OTP brute force on CompleteAuth from (ip) · PEN-101"]);
+    // 07:30 in Istanbul: the summary of what waited, once.
+    h.advance(7 * 3_600_000);
+    r = await h.run(check("quiet", []));
+    expect(r.alerts.map((a) => a.message)).toEqual(["Attack monitor, overnight: opened PEN-101. See the Watch view."]);
+    expect((await h.run(check("quiet", []))).alerts).toEqual([]);
+  });
+
+  it("can move or turn off quiet hours", async () => {
+    const h = harness();
+    expect(quietHours(h.monitor)).toEqual({ start: "23:00", end: "07:00" });
+    h.monitor.setMeta("quiet_hours", "off");
+    expect(quietHours(h.monitor)).toBeNull();
+    h.advance(NIGHT);
+    expect((await h.run(check("attack", [finding()]))).alerts.map((a) => a.kind)).toEqual(["emergency"]);
+    expect(inQuietHours({ start: "22:00", end: "06:30" }, Date.parse("2026-12-18T03:00:00Z"), "Europe/Istanbul")).toBe(true);
+    expect(inQuietHours({ start: "22:00", end: "06:30" }, Date.parse("2026-12-18T04:00:00Z"), "Europe/Istanbul")).toBe(false);
+    expect(inQuietHours({ start: "13:00", end: "14:00" }, Date.parse("2026-12-18T10:30:00Z"), "Europe/Istanbul")).toBe(true);
+  });
+
+  it("treats one campaign across hosts as one incident: shared IPs or accounts, not ASNs", async () => {
+    const h = harness();
+    const ip = { kind: "ip", value: "2a07:bdc6::1:d001" };
+    // Two hosts in one check, one IP between them: one task, naming both.
+    let r = await h.run(
+      check("attack", [
+        finding({ title: "Admin enumeration on next", vectors: ["recon"], target: "next-waas.example.app", actors: [ip, { kind: "asn", value: "AS136557" }] }),
+        finding({ title: "Admin enumeration on dev", vectors: ["edge-bypass"], target: "dev-waas.example.app", actors: [ip] }),
+      ]),
+    );
+    expect(r.opened).toHaveLength(1);
+    expect(String((h.issues.get("iss-101") as unknown as { description: string }).description)).toMatch(/The same campaign elsewhere[\s\S]*Admin enumeration on (dev|next)/);
+    // Later, the same IP on a third host joins it.
+    h.advance(40 * 60_000);
+    r = await h.run(check("attack", [finding({ title: "Builder settings abuse", vectors: ["configuration-abuse"], target: "api.example.build", actors: [ip, { kind: "account", value: "c8bb5fc349" }] })]));
+    expect(r.opened).toEqual([]);
+    expect(r.updated).toEqual(["PEN-101"]);
+    expect(h.monitor.incidents()[0]!.actors).toEqual(expect.arrayContaining(["ip:2a07:bdc6::1:d001", "account:c8bb5fc349"]));
+    // Only a shared hosting network: a different campaign.
+    h.advance(40 * 60_000);
+    r = await h.run(check("attack", [finding({ title: "Something else", vectors: ["recon"], target: "other.example.app", actors: [{ kind: "asn", value: "AS136557" }] })]));
+    expect(r.opened).toEqual(["PEN-102"]);
+    expect(campaignKeys({ actors: [{ kind: "user-agent", value: "Chrome/131" }] })).toEqual([]);
   });
 });

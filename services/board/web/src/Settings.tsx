@@ -4,6 +4,7 @@ import { TelegramSignIn } from "./components";
 import { CliTokens } from "./Cli";
 import { ConnectionPanel } from "./Connections";
 import type { Automation, AutomationView, Connection, Connections, ConnectionState, MonitorStatus, SignInSession } from "./types";
+import { QuietHoursControl } from "./Watch";
 import { WhatsAppPanel } from "./WhatsApp";
 
 const STATE_LABEL: Record<ConnectionState, string> = { ok: "Connected", attention: "Needs attention", off: "Not connected", unset: "Not set up", unknown: "Unknown" };
@@ -127,7 +128,7 @@ export function SettingsPage({ canConnect }: { canConnect: boolean }) {
           </section>
           <section id="settings-monitor" className="settings-section" aria-labelledby="settings-monitor-title">
             <h2 id="settings-monitor-title">Attack monitor</h2>
-            <p className="settings-note">Cliff checks Cloudflare, AWS, Google Cloud and Grafana every 30 minutes once it's on under Automation. An attack opens an Urgent task and wakes your phone.</p>
+            <p className="settings-note">Cliff checks Cloudflare, AWS, Google Cloud and Grafana every 30 minutes once it's on under Automation. An attack opens an Urgent task and wakes your phone. Every check, with its report, is in the board's <a href="#/watch" onClick={() => setTimeout(() => location.reload())}>Watch view</a>.</p>
             <MonitorSettings pushover={list.find((c) => c.id === "pushover" && settled(c))} card={card} />
           </section>
           {data &&
@@ -171,7 +172,8 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
     return () => void (live.current = false);
   }, [load]);
   const paused = status?.pausedUntil && Date.parse(status.pausedUntil) > Date.now();
-  async function pause(hours: number) {
+  const forever = paused && status!.pausedUntil!.startsWith("9999");
+  async function pause(hours: number | "untilResumed") {
     setBusy(true);
     try {
       await api.pauseAlerts(hours);
@@ -199,7 +201,7 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
     <div className="monitor-settings">
       <div className="monitor-row">
         <span>
-          <b>Phone alerts</b> {paused ? <span className="warn">paused until {new Date(status!.pausedUntil!).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span> : <span className="muted">on</span>}
+          <b>Phone alerts</b> {forever ? <span className="warn">off until you resume them</span> : paused ? <span className="warn">paused until {new Date(status!.pausedUntil!).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span> : <span className="muted">on</span>}
         </span>
         <span className="monitor-actions">
           {paused ? (
@@ -207,11 +209,16 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
               Resume
             </button>
           ) : (
-            [1, 4, 12].map((h) => (
-              <button key={h} className="btn" disabled={busy} onClick={() => void pause(h)} title="Checks and tasks go on; only the phone is quiet">
-                Pause {h}h
+            <>
+              {[1, 12].map((h) => (
+                <button key={h} className="btn" disabled={busy} onClick={() => void pause(h)} title="Checks and tasks go on; only the phone is quiet">
+                  Pause {h}h
+                </button>
+              ))}
+              <button className="btn" disabled={busy} onClick={() => void pause("untilResumed")} title="Checks and tasks go on; the phone stays quiet until you resume">
+                Pause until I resume
               </button>
-            ))
+            </>
           )}
           {pushover?.state === "ok" && (
             <button className="btn" onClick={() => void sendTest()}>
@@ -219,6 +226,9 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
             </button>
           )}
         </span>
+      </div>
+      <div className="monitor-row">
+        <QuietHoursControl value={status?.quietHours} onSaved={() => void load()} />
       </div>
       {test && <p className="settings-note" role="status">{test}</p>}
       {status && status.incidents.length > 0 && (

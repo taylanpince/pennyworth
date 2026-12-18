@@ -4,7 +4,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { BadRequest } from "./board.js";
 import { CheckReportSchema, KNOWLEDGE_KINDS, KnowledgeNotFound, SecondLookSchema, type MonitorStore } from "./monitor.js";
-import { acknowledged, settle, sweep } from "./monitoralerts.js";
+import { acknowledged, quietHours, settle, sweep } from "./monitoralerts.js";
 import type { Paperclip } from "./paperclip.js";
 import type { Store } from "./store.js";
 
@@ -31,7 +31,12 @@ const Entry = z
 
 const Receipt = z.object({ receipt: z.string().regex(/^[A-Za-z0-9]{10,64}$/) }).strict();
 const Done = z.object({ acknowledgedAt: z.iso.datetime().optional() }).strict();
-const Pause = z.object({ hours: z.number().min(0).max(48) }).strict();
+/** Hours (0 resumes), or until the user resumes them. */
+const Pause = z.union([z.object({ hours: z.number().min(0).max(48) }).strict(), z.object({ untilResumed: z.literal(true) }).strict()]);
+const HHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const Quiet = z.union([z.object({ start: HHMM, end: HHMM }).strict(), z.object({ off: z.literal(true) }).strict()]);
+/** Paused until the user resumes: a date no check reaches. */
+export const UNTIL_RESUMED = "9999-12-31T23:59:59.000Z";
 
 export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { monitor: MonitorStore; pc: Paperclip; store: Store; timezone: string; log: Logger; fail: (status: number, message: string) => Error }) {
   const internal: Route[] = [
@@ -142,15 +147,25 @@ export function monitorRoutes({ monitor, pc, store, timezone, log, fail }: { mon
     {
       method: "GET",
       path: /^\/api\/monitor\/status$/,
-      handle: async () => ({ pausedUntil: monitor.meta("paused_until") ?? null, incidents: monitor.incidents() }),
+      handle: async () => ({ pausedUntil: monitor.meta("paused_until") ?? null, quietHours: quietHours(monitor), incidents: monitor.incidents() }),
     },
     {
-      // Pause the phone for a while (checks and tasks go on); 0 resumes.
+      // Quiet hours (HH:MM, the board's timezone), or off.
+      method: "POST",
+      path: /^\/api\/monitor\/quiet-hours$/,
+      handle: async (_m, body) => {
+        const q = parse(Quiet, body);
+        monitor.setMeta("quiet_hours", "off" in q ? "off" : JSON.stringify(q));
+        return { quietHours: quietHours(monitor) };
+      },
+    },
+    {
+      // Pause the phone for a while, or until resumed (checks and tasks go on); 0 hours resumes.
       method: "POST",
       path: /^\/api\/monitor\/pause$/,
       handle: async (_m, body) => {
-        const { hours } = parse(Pause, body);
-        monitor.setMeta("paused_until", hours ? new Date(Date.now() + hours * 3_600_000).toISOString() : undefined);
+        const p = parse(Pause, body);
+        monitor.setMeta("paused_until", "untilResumed" in p ? UNTIL_RESUMED : p.hours ? new Date(Date.now() + p.hours * 3_600_000).toISOString() : undefined);
         return { pausedUntil: monitor.meta("paused_until") ?? null };
       },
     },
