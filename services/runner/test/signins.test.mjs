@@ -140,6 +140,29 @@ describe("sign-ins from Settings (D-66)", () => {
     assert.deepEqual(reports.at(-1), { session: "f".repeat(24), status: "waiting", url: "https://auth.openai.com/codex/device", code: "Q7RT-9KXPL" });
   });
 
+  it("claude login: shows the complete short approval link with the code prompt", async () => {
+    const { cfg, reports, procs, spawnImpl } = setup({ claudeAuth: "login" });
+    const r = new SignInRunner(cfg, (u) => reports.push(u), { spawnImpl });
+    const session = "d".repeat(24);
+    await r.handle({ session, kind: "start", provider: "claude" });
+    const url = "https://claude.ai/oauth/authorize?x-" + "test_".repeat(8) + "abc";
+    procs[0].say("Opening browser to sign in…\nIf the browser didn't open, visit:\n" + url.slice(0, -6));
+    assert.equal(reports.at(-1).status, "starting");
+    procs[0].say(url.slice(-6) + "\nPaste code here if prompted > ");
+    assert.deepEqual(reports.at(-1), { session, status: "waiting", url, prompt: { label: "The code Claude shows after you approve", secret: false } });
+    await r.handle({ session, kind: "cancel" });
+  });
+
+  it("claude login: ignores unrelated links and never asks for a code without a link", async () => {
+    const { cfg, reports, procs, spawnImpl } = setup({ claudeAuth: "login" });
+    const r = new SignInRunner(cfg, (u) => reports.push(u), { spawnImpl });
+    const session = "d".repeat(24);
+    await r.handle({ session, kind: "start", provider: "claude" });
+    procs[0].say("https://claude.ai.example.org/oauth/authorize?" + "x".repeat(45) + "\nhttps://claude.ai/oauth/authorize?redirect_uri=http://localhost\nPaste code here if prompted > ");
+    assert.ok(!reports.some((u) => u.url || u.prompt));
+    await r.handle({ session, kind: "cancel" });
+  });
+
   it("claude login: stages credentials, keeps the existing login on failure, and copies no settings", async () => {
     const { cfg, reports, procs, spawnImpl, dir } = setup({ claudeAuth: "login" });
     cfg.claudeConfigDir = join(dir, "runner-claude");
