@@ -1087,4 +1087,6 @@ span.mem-kind { display: inline-flex; align-items: center; }
   .watch-summary { grid-column: 1 / -1; white-space: normal; }
   .watch-check-body { padding-left: 14px; }
 }
+.watch-quiet { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; flex-basis: 100%; }
+.watch-quiet input[type="time"] { padding: 4px 6px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 

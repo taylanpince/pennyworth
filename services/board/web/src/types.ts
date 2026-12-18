@@ -502,6 +502,8 @@ export interface Connections {
 /** The attack monitor's state for Settings (D-108): alerts paused until, and the open incidents. */
 export interface MonitorStatus {
   pausedUntil: string | null;
+  /** In the board's timezone; null when off. */
+  quietHours: { start: string; end: string } | null;
   incidents: { fingerprint: string; identifier: string; target: string; vectors: string[]; severity: string; openedAt: string; lastFindingAt: string; quietNoted: boolean }[];
 }
 

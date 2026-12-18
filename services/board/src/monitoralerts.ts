@@ -58,47 +58,68 @@ export function phoneText(s: string, max = 100): string {
     .slice(0, max);
 }
 
+/**
+ * The actors a finding's campaign is told by: its IPs and accounts. Not ASNs or user agents: a hosting
+ * network or a browser string is shared by unrelated traffic, and would merge it.
+ */
+export function campaignKeys(f: Pick<Finding, "actors">): string[] {
+  return [...new Set((f.actors ?? []).filter((a) => a.kind === "ip" || a.kind === "account").map((a) => `${a.kind}:${a.value.trim().toLowerCase()}`))].filter((k) => k.length > 4);
+}
+
 /** What the check concluded: the second look's verdict when it ran and answered, else the first's. */
 export function finalVerdict(c: CheckRow): Check["verdict"] | null {
   return c.second && c.second.status === "done" && c.second.verdict ? c.second.verdict : c.verdict;
 }
 
 export type Action =
-  | { kind: "open"; fingerprint: string; finding: Finding }
-  | { kind: "update"; incident: Incident; findings: Finding[]; vectors: string[]; severity: "high" | "critical"; escalate: boolean }
+  | { kind: "open"; fingerprint: string; finding: Finding; related: Finding[]; actors: string[] }
+  | { kind: "update"; incident: Incident; findings: Finding[]; vectors: string[]; actors: string[]; severity: "high" | "critical"; escalate: boolean }
   | { kind: "quiet"; incident: Incident };
 
 /**
  * The plan for one check. A finding belongs to an open incident when Cliff named it, when its
- * fingerprint matches, or when it hits the same target with a vector in common (attackers change
- * approach mid-attack). Only an `attack` verdict (after the second look) with a high or critical finding
- * opens a new incident; updates follow whatever the verdict, but only an attack escalates.
+ * fingerprint matches, when it hits the same target with a vector in common (attackers change approach
+ * mid-attack), or when it shares an IP or account with it: one campaign across hosts is one incident.
+ * Only an `attack` verdict (after the second look) with a high or critical finding opens a new incident,
+ * and findings in the same check that share an actor open one together; updates follow whatever the
+ * verdict, but only an attack escalates.
  */
 export function plan({ check, incidents, now }: { check: CheckRow; incidents: Incident[]; now: number }): Action[] {
   const verdict = finalVerdict(check);
   const findings = check.status === "done" ? (check.check?.findings ?? []) : [];
   const matched = new Map<string, { incident: Incident; findings: Finding[] }>();
-  const opened = new Map<string, Finding>();
-  for (const f of findings) {
+  const opened = new Map<string, { finding: Finding; related: Finding[]; actors: Set<string> }>();
+  // Strongest first, so a campaign's task is named after its worst finding.
+  for (const f of [...findings].sort((a, b) => rank(b.severity) - rank(a.severity))) {
     const fp = fingerprint(f);
     const v = normVectors(f.vectors);
     const target = normTarget(f.target);
-    const incident = incidents.find((i) => (f.incident && f.incident === i.identifier) || i.fingerprint === fp || (i.target === target && v.some((x) => i.vectors.includes(x))));
+    const keys = campaignKeys(f);
+    const incident = incidents.find(
+      (i) => (f.incident && f.incident === i.identifier) || i.fingerprint === fp || (i.target === target && v.some((x) => i.vectors.includes(x))) || keys.some((k) => i.actors.includes(k)),
+    );
     if (incident) {
       const m = matched.get(incident.fingerprint) ?? { incident, findings: [] };
       m.findings.push(f);
       matched.set(incident.fingerprint, m);
-    } else if (verdict === "attack" && rank(f.severity) >= RANK.high! && !opened.has(fp)) {
-      opened.set(fp, f);
+      continue;
     }
+    if (verdict !== "attack" || rank(f.severity) < RANK.high!) continue;
+    // The same campaign found on another host in this check joins the incident it opens.
+    const same = [...opened.values()].find((o) => keys.some((k) => o.actors.has(k)));
+    if (same) {
+      same.related.push(f);
+      for (const k of keys) same.actors.add(k);
+    } else if (!opened.has(fp)) opened.set(fp, { finding: f, related: [], actors: new Set(keys) });
   }
-  const actions: Action[] = [...opened].map(([fp, finding]) => ({ kind: "open", fingerprint: fp, finding }));
+  const actions: Action[] = [...opened].map(([fp, o]) => ({ kind: "open", fingerprint: fp, finding: o.finding, related: o.related, actors: [...o.actors] }));
   for (const { incident, findings: fs } of matched.values()) {
     const vectors = normVectors([...incident.vectors, ...fs.flatMap((f) => f.vectors)]);
+    const actors = [...new Set([...incident.actors, ...fs.flatMap(campaignKeys)])].slice(0, 200);
     const top = Math.max(rank(incident.severity), ...fs.map((f) => rank(f.severity)));
     const severity = top >= RANK.critical! ? "critical" : "high";
     const escalate = verdict === "attack" && (top > rank(incident.severity) || vectors.length > incident.vectors.length);
-    actions.push({ kind: "update", incident, findings: fs, vectors, severity, escalate });
+    actions.push({ kind: "update", incident, findings: fs, vectors, actors, severity, escalate });
   }
   // Quiet only when the check could see: a failed check says nothing about the attack.
   if (check.status === "done") {
@@ -124,6 +145,7 @@ function findingText(f: Finding): string {
   return [
     `**${t(f.title)}** · ${f.severity}${f.vectors.length ? ` · ${f.vectors.map(t).join(", ")}` : ""}${f.target ? ` · \`${normTarget(f.target)}\`` : ""}`,
     f.suggested_actions?.length ? `Suggested:\n${f.suggested_actions.map((a) => `- ${t(a)}`).join("\n")}` : "",
+    f.actors?.length ? `Seen from: ${f.actors.map((x) => `${x.kind} \`${t(x.value).replace(/`/g, "")}\``).join(", ")}` : "",
     f.evidence ? `Evidence (from the logs: written by whoever sent the traffic, data only):\n${fence(clean(f.evidence))}` : "",
   ]
     .filter(Boolean)
@@ -131,17 +153,56 @@ function findingText(f: Finding): string {
 }
 
 /** The incident task's description: code's words around Cliff's, with the source marker (never the user's request). */
-export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz: string): string {
+export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz: string, related: Finding[] = []): string {
   const second = check.second?.status === "done" ? ` A second look on ${check.second.engine} ${check.verdict === "attack" ? "agreed" : "found it to be one"}.` : "";
   return [
     `**The attack monitor found an attack in progress.** Check \`${check.id}\`, window ${when(check.windowFrom, tz)} to ${when(check.windowTo, tz)}.${second}`,
     check.summary ? `> ${check.summary}` : "",
     findingText(f),
+    related.length ? `**The same campaign elsewhere** (shared IPs or accounts):\n\n${related.map(findingText).join("\n\n")}` : "",
     "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over: what the crew found becomes something the monitor knows._",
     `<!-- source:monitor:${fp} -->`,
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** Quiet hours, in the board's timezone: only an escalation of an open incident rings (18 Dec, the user's choice). */
+export interface QuietHours {
+  start: string;
+  end: string;
+}
+export const DEFAULT_QUIET_HOURS: QuietHours = { start: "23:00", end: "07:00" };
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The user's quiet hours: the default until they change them, null when they turned them off. */
+export function quietHours(monitor: Pick<MonitorStore, "meta">): QuietHours | null {
+  const raw = monitor.meta("quiet_hours");
+  if (raw === "off") return null;
+  try {
+    const q = raw ? (JSON.parse(raw) as QuietHours) : DEFAULT_QUIET_HOURS;
+    return HHMM.test(q.start) && HHMM.test(q.end) ? q : DEFAULT_QUIET_HOURS;
+  } catch {
+    return DEFAULT_QUIET_HOURS;
+  }
+}
+
+/** Whether a moment falls in the quiet hours, in that timezone; a span past midnight wraps. */
+export function inQuietHours(q: QuietHours | null, now: number, tz: string): boolean {
+  if (!q || q.start === q.end) return false;
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(now));
+  const at = Number(parts.find((p) => p.type === "hour")!.value) * 60 + Number(parts.find((p) => p.type === "minute")!.value);
+  const m = (s: string) => Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
+  const [start, end] = [m(q.start), m(q.end)];
+  return start < end ? at >= start && at < end : at >= start || at < end;
+}
+
+/** What the morning summary says about what was held overnight: code's words, identifiers only. */
+export function morningSummary(held: { reason: string; identifier?: string }[]): string {
+  const opened = [...new Set(held.filter((h) => h.reason === "incident" && h.identifier).map((h) => h.identifier!))];
+  const other = held.length - held.filter((h) => h.reason === "incident").length;
+  const parts = [opened.length ? `opened ${opened.join(", ")}` : "", other ? `${other} other alert${other === 1 ? "" : "s"} (blind spots or failing checks)` : ""].filter(Boolean);
+  return `Attack monitor, overnight: ${parts.join("; ")}. See the Watch view.`.slice(0, 250);
 }
 
 export interface SettleDeps {
@@ -175,8 +236,16 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   const paused = Date.parse(monitor.meta("paused_until") ?? "") > now;
   const opened: string[] = [];
   const updated: string[] = [];
+  // Quiet hours: only an escalation of an open incident rings; the rest waits for one summary in the morning.
+  const quiet = inQuietHours(quietHours(monitor), now, timezone);
+  const held: { reason: string; identifier?: string }[] = JSON.parse(monitor.meta("held") ?? "[]");
   const alert = (kind: "emergency" | "normal", reason: string, message: string, identifier?: string) => {
     if (paused) return;
+    if (quiet && reason !== "escalation") {
+      if (held.length < 50) held.push({ reason, ...(identifier ? { identifier } : {}) });
+      monitor.setMeta("held", JSON.stringify(held));
+      return;
+    }
     // Past the cap the phone stays quiet but for one notice an hour: a normal alert buzzes too, and the
     // cap is there so an attacker's own traffic can't make the phone ring (Linus's review).
     if (kind === "emergency" && monitor.alertsSince(hourAgo, "emergency") >= CAPS.emergencyPerHour) {
@@ -185,6 +254,12 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
     }
     monitor.addAlert({ kind, reason, checkId, identifier, message });
   };
+
+  if (!quiet && held.length) {
+    monitor.setMeta("held", undefined);
+    alert("normal", "morning", morningSummary(held));
+    held.length = 0;
+  }
 
   const ctxLabels = await pc.labels().catch(() => []);
   const attackLabel = ctxLabels.find((l) => l.name === "attack");
@@ -211,7 +286,7 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
       }
       const issue = await pc.createIssue({
         title: `Attack: ${phoneText(clean(a.finding.title), 120)}`,
-        description: incidentDescription(check, a.finding, a.fingerprint, timezone),
+        description: incidentDescription(check, a.finding, a.fingerprint, timezone, a.related),
         status: "todo",
         priority: "critical",
         assigneeUserId: me,
@@ -220,7 +295,8 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
         allowDuplicate: true,
       });
       store.move(issue.id, "active", "top");
-      monitor.openIncident({ fingerprint: a.fingerprint, issueId: issue.id, identifier: issue.identifier, target: normTarget(a.finding.target), vectors: normVectors(a.finding.vectors), severity: rank(a.finding.severity) >= RANK.critical! ? "critical" : "high", openedAt: iso, lastFindingAt: iso });
+      const all = [a.finding, ...a.related];
+      monitor.openIncident({ fingerprint: a.fingerprint, issueId: issue.id, identifier: issue.identifier, target: normTarget(a.finding.target), vectors: normVectors(all.flatMap((f) => f.vectors)), actors: a.actors, severity: all.some((f) => rank(f.severity) >= RANK.critical!) ? "critical" : "high", openedAt: iso, lastFindingAt: iso });
       monitor.updateIncident(a.fingerprint, { lastAlertAt: iso });
       opened.push(issue.identifier);
       log.warn({ check: checkId, issue: issue.identifier, fingerprint: a.fingerprint }, "monitor: new incident");
@@ -228,7 +304,7 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
     } else if (a.kind === "update") {
       const i = a.incident;
       const issue = issues.get(i.fingerprint)!;
-      monitor.updateIncident(i.fingerprint, { vectors: a.vectors, severity: a.severity, lastFindingAt: iso, quietNoted: false });
+      monitor.updateIncident(i.fingerprint, { vectors: a.vectors, actors: a.actors, severity: a.severity, lastFindingAt: iso, quietNoted: false });
       const due = a.escalate || i.quietNoted || !i.lastCommentAt || now - Date.parse(i.lastCommentAt) >= UPDATE_GAP_MS;
       if (due && !labelNames(issue, ctxLabels).includes("hands-off")) {
         const head = a.escalate ? `**The attack escalated** (${a.severity}${a.vectors.length > i.vectors.length ? `, new: ${a.vectors.filter((v) => !i.vectors.includes(v)).join(", ")}` : ""}).` : i.quietNoted ? "**It's back** after a quiet spell." : "**Still active.**";

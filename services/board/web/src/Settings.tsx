@@ -4,6 +4,7 @@ import { TelegramSignIn } from "./components";
 import { CliTokens } from "./Cli";
 import { ConnectionPanel } from "./Connections";
 import type { Automation, AutomationView, Connection, Connections, ConnectionState, MonitorStatus, SignInSession } from "./types";
+import { QuietHoursControl } from "./Watch";
 import { WhatsAppPanel } from "./WhatsApp";
 
 const STATE_LABEL: Record<ConnectionState, string> = { ok: "Connected", attention: "Needs attention", off: "Not connected", unset: "Not set up", unknown: "Unknown" };
@@ -225,6 +226,9 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
             </button>
           )}
         </span>
+      </div>
+      <div className="monitor-row">
+        <QuietHoursControl value={status?.quietHours} onSaved={() => void load()} />
       </div>
       {test && <p className="settings-note" role="status">{test}</p>}
       {status && status.incidents.length > 0 && (

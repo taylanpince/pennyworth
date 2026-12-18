@@ -101,6 +101,7 @@ export const api = {
   answerSignIn: (provider: string, text: string) => call<{ session: SignInSession }>("POST", `/api/connections/signin/${provider}/input`, { text }),
   monitorStatus: () => call<MonitorStatus>("GET", "/api/monitor/status"),
   pauseAlerts: (hours: number | "untilResumed") => call<{ pausedUntil: string | null }>("POST", "/api/monitor/pause", hours === "untilResumed" ? { untilResumed: true } : { hours }),
+  setQuietHours: (q: { start: string; end: string } | null) => call<{ quietHours: { start: string; end: string } | null }>("POST", "/api/monitor/quiet-hours", q ?? { off: true }),
   monitorChecks: (limit = 100) => call<{ checks: MonitorCheck[] }>("GET", `/api/monitor/checks?limit=${limit}`),
   monitorReport: (id: string) => call<{ report: string }>("GET", `/api/monitor/checks/${encodeURIComponent(id)}/report`),
   monitorKnowledge: () => call<{ knowledge: MonitorKnowledge[] }>("GET", "/api/monitor/knowledge"),

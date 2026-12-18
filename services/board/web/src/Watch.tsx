@@ -108,6 +108,7 @@ export function WatchView({ onPairing }: { onPairing: () => void }) {
               </>
             )}
           </span>
+          <QuietHoursControl value={status?.quietHours} onSaved={() => void load()} />
         </div>
       </section>
 
@@ -260,5 +261,60 @@ function Knowledge({ k, children }: { k: MonitorKnowledge; children: React.React
         {k.source === "user" ? "yours" : `from ${k.source.replace(/^check:/, "check ")}`} · {ago(k.createdAt)} <span className="watch-actions">{children}</span>
       </p>
     </div>
+  );
+}
+
+/** Quiet hours: only an escalation of an open incident rings; the rest waits for one morning summary. */
+export function QuietHoursControl({ value, onSaved }: { value: { start: string; end: string } | null | undefined; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [start, setStart] = useState(value?.start ?? "23:00");
+  const [end, setEnd] = useState(value?.end ?? "07:00");
+  const [error, setError] = useState("");
+  async function save(q: { start: string; end: string } | null) {
+    try {
+      await api.setQuietHours(q);
+      setEditing(false);
+      setError("");
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  if (value === undefined) return null;
+  return (
+    <span className="watch-quiet">
+      <b>Quiet hours</b>{" "}
+      {editing ? (
+        <>
+          <input type="time" value={start} onChange={(e) => setStart(e.target.value)} aria-label="Quiet from" /> to <input type="time" value={end} onChange={(e) => setEnd(e.target.value)} aria-label="Quiet until" />
+          <button className="btn primary" onClick={() => void save({ start, end })}>
+            Save
+          </button>
+          <button className="link-btn" onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+        </>
+      ) : value ? (
+        <>
+          <span className="muted">
+            {value.start} to {value.end}: only an escalation rings; the rest waits for a morning summary
+          </span>{" "}
+          <button className="link-btn" onClick={() => setEditing(true)}>
+            Change
+          </button>{" "}
+          <button className="link-btn" onClick={() => void save(null)}>
+            Turn off
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="muted">off: everything rings, day and night</span>{" "}
+          <button className="link-btn" onClick={() => setEditing(true)}>
+            Set
+          </button>
+        </>
+      )}
+      {error && <span className="warn"> {error}</span>}
+    </span>
   );
 }

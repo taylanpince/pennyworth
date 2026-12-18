@@ -10,6 +10,7 @@ import { secretIn } from "./memory.js";
 
 export const VERDICTS = ["quiet", "notable", "attack"] as const;
 export const SEVERITIES = ["info", "low", "high", "critical"] as const;
+export const ACTOR_KINDS = ["ip", "account", "asn", "user-agent"] as const;
 /** Kinds that only ever add to what Cliff looks for. */
 export const STRENGTHENING = ["signature", "scenario", "query", "baseline", "source-note"] as const;
 /** Kinds that make Cliff look away: never without the user. */
@@ -39,6 +40,11 @@ const Finding = z
     incident: z.union([z.string().regex(/^(PEN-\d{1,7}|new)$/), z.null()]).optional(),
     evidence: z.string().trim().max(2000).optional(),
     suggested_actions: z.array(text(300)).max(8).optional(),
+    // Who did it: an attack seen on several hosts is one campaign when it shares an IP or account (D-108).
+    actors: z
+      .array(z.object({ kind: z.enum(ACTOR_KINDS), value: text(120) }).strict())
+      .max(12)
+      .default([]),
   })
   .strict();
 
@@ -245,6 +251,9 @@ export class MonitorStore {
       );
       CREATE TABLE IF NOT EXISTS monitor_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    // Campaigns (18 Dec): the IPs and accounts an incident has seen, for grouping findings across hosts.
+    const incidentColumns = (db.prepare("PRAGMA table_info(monitor_incidents)").all() as { name: string }[]).map((c) => c.name);
+    if (!incidentColumns.includes("actors")) db.exec("ALTER TABLE monitor_incidents ADD COLUMN actors TEXT NOT NULL DEFAULT '[]'");
   }
 
   private iso = () => new Date(this.now()).toISOString();
@@ -440,19 +449,20 @@ export class MonitorStore {
     return row ? toIncident(row) : undefined;
   }
 
-  openIncident(i: Omit<Incident, "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt">): void {
+  openIncident(i: Omit<Incident, "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt" | "actors"> & { actors?: string[] }): void {
     this.db
       .prepare(
-        `INSERT INTO monitor_incidents (fingerprint, issue_id, identifier, target, vectors, severity, opened_at, last_finding_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO monitor_incidents (fingerprint, issue_id, identifier, target, vectors, severity, opened_at, last_finding_at, actors) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(fingerprint) DO UPDATE SET issue_id = excluded.issue_id, identifier = excluded.identifier, target = excluded.target, vectors = excluded.vectors, severity = excluded.severity,
-           opened_at = excluded.opened_at, last_finding_at = excluded.last_finding_at, last_comment_at = NULL, last_alert_at = NULL, quiet_noted = 0, closed_at = NULL`,
+           opened_at = excluded.opened_at, last_finding_at = excluded.last_finding_at, last_comment_at = NULL, last_alert_at = NULL, quiet_noted = 0, closed_at = NULL, actors = excluded.actors`,
       )
-      .run(i.fingerprint, i.issueId, i.identifier, i.target, JSON.stringify(i.vectors), i.severity, i.openedAt, i.lastFindingAt);
+      .run(i.fingerprint, i.issueId, i.identifier, i.target, JSON.stringify(i.vectors), i.severity, i.openedAt, i.lastFindingAt, JSON.stringify(i.actors ?? []));
   }
 
-  updateIncident(fingerprint: string, f: Partial<Pick<Incident, "vectors" | "severity" | "lastFindingAt" | "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt">>): void {
+  updateIncident(fingerprint: string, f: Partial<Pick<Incident, "vectors" | "actors" | "severity" | "lastFindingAt" | "lastCommentAt" | "lastAlertAt" | "quietNoted" | "closedAt">>): void {
     const cols: [string, unknown][] = [];
     if (f.vectors) cols.push(["vectors", JSON.stringify(f.vectors)]);
+    if (f.actors) cols.push(["actors", JSON.stringify(f.actors)]);
     if (f.severity) cols.push(["severity", f.severity]);
     if (f.lastFindingAt) cols.push(["last_finding_at", f.lastFindingAt]);
     if (f.lastCommentAt) cols.push(["last_comment_at", f.lastCommentAt]);
@@ -577,6 +587,8 @@ export interface Incident {
   identifier: string;
   target: string;
   vectors: string[];
+  /** The IPs and accounts seen with it (`ip:…`, `account:…`): a finding sharing one is the same campaign. */
+  actors: string[];
   severity: "high" | "critical";
   openedAt: string;
   lastFindingAt: string;
@@ -593,6 +605,7 @@ function toIncident(r: Row): Incident {
     identifier: r.identifier as string,
     target: r.target as string,
     vectors: JSON.parse(r.vectors as string),
+    actors: JSON.parse((r.actors as string | undefined) ?? "[]"),
     severity: r.severity as Incident["severity"],
     openedAt: r.opened_at as string,
     lastFindingAt: r.last_finding_at as string,

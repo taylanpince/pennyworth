@@ -114,7 +114,8 @@ Write two files, then reply with one line: the verdict and the summary.
     "title": "≤ 100 characters", "severity": "info | low | high | critical",
     "vectors": ["e.g. otp-bruteforce, edge-bypass, origin-direct, auth-provider-direct, recon, takeover"],
     "target": "the host, endpoint or resource", "incident": "PEN-<n> if it's one already open, \\"new\\", or null",
-    "evidence": "short excerpts and counts, ≤ 2000 characters", "suggested_actions": ["≤ 300 characters each"]
+    "evidence": "short excerpts and counts, ≤ 2000 characters", "suggested_actions": ["≤ 300 characters each"],
+    "actors": [{ "kind": "ip | account | asn | user-agent", "value": "the IP, account id or hash, AS number or browser string" }]
   }],
   "indicators_proposed": [{ "kind": "ip | asn | user-agent | account | wallet", "value": "…", "why": "…" }],
   "learnings": [{ "kind": "signature | scenario | query | baseline | source-note | benign", "title": "≤ 100", "body": "≤ 1200", "severity": "low | high | critical (signatures and scenarios)", "supersedes": "K-<n>, only to replace an entry" }],
@@ -123,6 +124,7 @@ Write two files, then reply with one line: the verdict and the summary.
 \`\`\`
 
 - **verdict:** \`attack\` only for an attack in progress or just happened, with evidence; \`notable\` for something worth ${user}'s eyes that isn't clearly an attack; \`quiet\` otherwise. A source you couldn't read is \`failed\`, never left out, and a check with failed sources isn't quiet by default: say what you couldn't see.
+- **actors** (up to 12 per finding): who did it, exactly as the logs show (the same IP or account written the same way every time). Code groups findings that share an IP or account into one incident, across hosts and checks, so list them for every finding of an attack, not only the first.
 - **learnings** (at most 5 are kept): only what will make the next check better: a new attack signature, a query that found something (the query itself), what normal looks like for a metric (with numbers), a quirk of a source that cost you time. Not a repeat of an entry above (count it in \`knowledge_hits\` instead), not this window's events. \`benign\` and \`supersedes\` wait for ${user}.
 `;
 }
