@@ -113,7 +113,6 @@ export const READ_TOOLS = [
   "span_query",
   "span_view",
   "trace_get",
-  "read_images",
   "dashboard_search",
   "dashboard_describe",
   "dashboard_query",
@@ -162,28 +161,41 @@ export function refusal(name: string, args: Record<string, unknown>, allowlist: 
   return undefined;
 }
 
-/** Allowlisted upstream tools, annotated read-only and closed-world so Codex runs them unattended. */
+/**
+ * Allowlisted upstream tools, annotated read-only and closed-world so Codex runs them unattended. Answers go back as
+ * text only (truncateResult), so no output schema: a client would refuse an answer without its structured copy.
+ */
 export function allowedTools(upstream: Tool[], allowlist: Set<string>): Tool[] {
   return upstream
     .filter((t) => isAllowed(t.name, allowlist))
-    .map((t) => ({ ...t, annotations: { ...(t.annotations ?? {}), readOnlyHint: true, destructiveHint: false, openWorldHint: false } }));
+    .map(({ outputSchema: _text, ...t }) => ({ ...t, annotations: { ...(t.annotations ?? {}), readOnlyHint: true, destructiveHint: false, openWorldHint: false } }));
 }
 
 /** How much of a tool's answer goes back; the rest is cut with a note to narrow it. */
 export const MAX_RESULT_CHARS = 200_000;
 
-// An image inlined as base64 (read_images, dashboard_query's screenshots) stalls Paperclip's output redaction
-// (D-96): text answers lose it, with a note. Image content blocks stay what they are.
+// Base64 (dashboard_query's screenshots, an image inlined in text) stalls Paperclip's output redaction (D-96) and
+// fills a job's context: inline files and every non-text block are left out, with a note.
 const EMBEDDED = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\s]{200,}/g;
 
+type Block = { type?: string; text?: unknown };
+
+/**
+ * The answer as text only, capped and cleaned. The structured copy always goes (it would carry the same rows and
+ * files past the cap); an answer that came only as structured content is turned into text first.
+ */
 export function truncateResult<T extends Record<string, unknown>>(result: T, max = MAX_RESULT_CHARS): T {
   if (!Array.isArray(result.content)) return result;
+  const { structuredContent, ...rest } = result;
+  let blocks = result.content as Block[];
+  if (!blocks.some((c) => c?.type === "text") && structuredContent !== undefined)
+    blocks = [{ type: "text", text: JSON.stringify(structuredContent) }];
   let left = max;
   let cut = false;
-  let embedded = false;
-  const content = result.content.map((c: { type?: string; text?: unknown }) => {
-    if (c?.type !== "text" || typeof c.text !== "string") return c;
-    let text = c.text.replace(EMBEDDED, () => ((embedded = true), "[an embedded file, left out by Pennyworth]"));
+  const content = blocks.map((c) => {
+    if (c?.type !== "text" || typeof c.text !== "string")
+      return { type: "text", text: `[a ${String(c?.type ?? "non-text")} block, left out by Pennyworth]` };
+    let text = c.text.replace(EMBEDDED, "[an embedded file, left out by Pennyworth]");
     if (text.length > left) {
       cut = true;
       text = text.slice(0, left);
@@ -191,8 +203,6 @@ export function truncateResult<T extends Record<string, unknown>>(result: T, max
     left -= text.length;
     return text === c.text ? c : { ...c, text };
   });
-  if (!cut && !embedded) return result;
-  const { structuredContent: _dropped, ...rest } = result;
-  const kept = content.filter((c: { type?: string; text?: unknown }) => c?.type !== "text" || c.text !== "");
+  const kept = content.filter((c) => c.text !== "");
   return { ...rest, content: cut ? [...kept, { type: "text", text: `[Pennyworth cut this answer at ${max} characters. Filter or page for fewer results.]` }] : kept } as unknown as T;
 }

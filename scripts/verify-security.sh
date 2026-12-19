@@ -360,8 +360,8 @@ grep -q 'readOnly = await this.verify(access);' services/incidentio-mcp/src/sign
   && grep -q 'if (!readOnlyAccess(identity)) {' services/incidentio-mcp/src/main.ts \
   && grep -q 'const refused = refusal(name, args, allowlist);' services/incidentio-mcp/src/main.ts \
   && grep -qF 'export const readOnlyAccess = (text: string) => accessLevel(text) === "read_only";' services/incidentio-mcp/src/policy.ts \
-  && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -qE '"([a-z_]*_(create|delete|update|cancel|respond|reassign|snooze|resolve|attach|manage|apply|merge|publish|edit|run|start|send|set|write|message|schedule)|ask|api_operation_write)"' \
-  && ! sed -n '/^export const READ_OPERATIONS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -qiE 'api keys|ipallowlist|alert sources|#(create|update|delete|destroy|rotate)' \
+  && ! sed -n '/^export const READ_TOOLS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -vxF '  "incident_update_list",' | grep -qE '"([a-z_]*_(create|delete|update|cancel|respond|reassign|snooze|resolve|attach|detach|manage|apply|merge|unmerge|publish|edit|run|start|steer|sync|convert|send|end|set|duplicate|verify|write|message|schedule|feedback|resume)|[a-z_]*_(create|update|add|remove)_[a-z_]*|[a-z_]*upload[a-z_]*|ask|feedback|read_images|api_operation_write)"' \
+  && ! sed -n '/^export const READ_OPERATIONS = \[/,/^\];/p' services/incidentio-mcp/src/policy.ts | grep -qiE 'api keys|ipallowlist|alert sources|secret|token|#(create|update|delete|destroy|rotate|edit|archive|unarchive|enable|disable|set|reset|run|send|resolve|cancel|merge|actions?)' \
   && pass "incidentio-mcp keeps read-only connections only and exposes reads only (services/incidentio-mcp/src/policy.ts)" || fail "incidentio-mcp: the read-only check, the tool list or the API operations changed"
 # Sign-ins from Settings (D-66): the runner sends back only an https link, a plain code and a prompt (strict schema),
 # never a tool's output, and Codex signs in to a fresh home so a sign-in can't remove the current one.

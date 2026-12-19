@@ -25,7 +25,7 @@ const WRITES = [
   "extension_upload_url", "extension_verify", "extension_skill_feedback_update", "investigation_start", "investigation_steer", "investigation_sync",
   "investigation_feedback", "analysis_start", "feedback", "ask",
 ];
-const LEFT_OUT = ["chat_thread_list", "chat_thread_show", "audit_log_list", "extension_connector_list", "nexus_health_show"];
+const LEFT_OUT = ["chat_thread_list", "chat_thread_show", "audit_log_list", "extension_connector_list", "nexus_health_show", "read_images"];
 const identity = (level: string) => JSON.stringify({ access_level: level, connection_type: "oauth", user: { email: "someone@example.com", name: "Someone" } });
 
 describe("incidentio-mcp policy", () => {
@@ -41,6 +41,8 @@ describe("incidentio-mcp policy", () => {
     const out = allowedTools([...READ_TOOLS, ...WRITES, ...LEFT_OUT].map(tool), new Set(DEFAULT_ALLOWLIST));
     expect(out.map((t) => t.name)).toEqual(READ_TOOLS);
     for (const t of out) expect(t.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false, destructiveHint: false });
+    const [schemaless] = allowedTools([{ ...tool("incident_show"), outputSchema: { type: "object" as const } }], new Set(DEFAULT_ALLOWLIST));
+    expect(schemaless).not.toHaveProperty("outputSchema");
   });
 
   it("never exposes a write, even when allowlisted", () => {
@@ -65,6 +67,18 @@ describe("incidentio-mcp policy", () => {
     expect(out.structuredContent).toBeUndefined();
     const img = truncateResult({ content: [{ type: "text", text: `see data:image/png;base64,${"A".repeat(400)}` }] }) as { content: { text: string }[] };
     expect(img.content[0]!.text).toBe("see [an embedded file, left out by Pennyworth]");
+  });
+
+  it("answers in text only: no structured copy, no image blocks, and a structured-only answer capped as text", () => {
+    const small = truncateResult({ content: [{ type: "text", text: "ok" }], structuredContent: { big: "A".repeat(500) } }) as Record<string, unknown>;
+    expect(small).not.toHaveProperty("structuredContent");
+    expect(small.content).toEqual([{ type: "text", text: "ok" }]);
+    const shot = truncateResult({ content: [{ type: "text", text: "rows" }, { type: "image", data: "A".repeat(1000), mimeType: "image/png" }] }) as { content: { type: string; text: string }[] };
+    expect(shot.content).toEqual([{ type: "text", text: "rows" }, { type: "text", text: "[a image block, left out by Pennyworth]" }]);
+    const only = truncateResult({ content: [], structuredContent: { rows: "x".repeat(100) } }, 30) as { content: { text: string }[]; structuredContent?: unknown };
+    expect(only.structuredContent).toBeUndefined();
+    expect(only.content[0]!.text).toBe(JSON.stringify({ rows: "x".repeat(100) }).slice(0, 30));
+    expect(only.content.at(-1)!.text).toMatch(/cut this answer at 30/);
   });
 });
 
