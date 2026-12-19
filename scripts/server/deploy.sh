@@ -87,14 +87,18 @@ apply() { # from to: bring what runs here from one commit to the other
     npm ci --prefix services/ops-mcp --no-audit --no-fund --loglevel=error || return 1
   fi
   # Tokens between our own containers, new in a commit: made here like bootstrap.sh does, so a new service
-  # needs no one on the server. Only random bearer tokens, never a sign-in.
+  # needs no one on the server. Only random bearer tokens (*_mcp_token, *_mcp_read_token, *_auth_token,
+  # *_gate_token), never a sign-in, the gh token or Paperclip's secrets. The names come from the commit's own
+  # compose.yaml, read after the reset: this function is the one the running deploy.sh loaded, from the commit
+  # before, so a list written here would always be one commit late (20945ff rolled back on that).
   local secrets t
   secrets="$(set -a; . ./.env; printf '%s' "$PENNYWORTH_SECRETS_DIR")"
-  for t in calendar_mcp_token calendar_gate_token ashby_mcp_token ashby_mcp_read_token ashby_auth_token incidentio_mcp_token incidentio_auth_token; do
+  for t in $(sed -nE 's#^ +file: \$\{PENNYWORTH_SECRETS_DIR\}/([a-z]+(_[a-z]+)*_(mcp_token|mcp_read_token|auth_token|gate_token))$#\1#p' compose.yaml | sort -u); do
     [ -s "$secrets/$t" ] || (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$secrets/$t") || return 1
   done
-  # A sign-in's own folder, new in a commit (D-103, D-109): made 0700 as the user, or compose makes it as root.
-  for t in ashby incidentio; do
+  # A sign-in's own folder (D-103, D-109), from compose.yaml the same way: made 0700 as the user, or compose
+  # makes it as root.
+  for t in $(sed -nE 's#^ +- \$\{PENNYWORTH_SECRETS_DIR\}/([a-z][a-z0-9_-]*):/state$#\1#p' compose.yaml | sort -u); do
     [ -d "$secrets/$t" ] || (umask 077; mkdir "$secrets/$t") || return 1
   done
   # Data folders, new in a commit, made as the user before compose would make them as root.
