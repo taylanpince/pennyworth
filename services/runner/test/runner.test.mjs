@@ -227,6 +227,26 @@ describe("engines, modes and shells", () => {
     assert.doesNotMatch(observeSection("Taylan", { buildkite: false, grafana: true }), /Buildkite/);
   });
 
+  // D-109: incident.io, a read-only connection, for Claude Code and Codex only.
+  it("gives Claude Code and Codex incident.io, never OpenRouter", () => {
+    const dir = mkdtempSync(join(tmpdir(), "reads-"));
+    for (const f of ["claude", "or", "incidentio"]) writeFileSync(join(dir, f), `${f}-token\n`);
+    const c = { ...cfg, claudeTokenFile: join(dir, "claude"), claudeConfigDir: join(dir, "home"), openrouterKeyFile: join(dir, "or"), primerTokenFile: join(dir, "missing"), incidentioMcpUrl: "http://127.0.0.1:3132/mcp", incidentioTokenFile: join(dir, "incidentio"), sandbox: { extra_writable_roots: [] } };
+    const claude = buildCommand({ cfg: c, engine: { kind: "claude" }, worktree: "/w" });
+    const servers = JSON.parse(claude.argv[claude.argv.indexOf("--mcp-config") + 1]).mcpServers;
+    assert.deepEqual(servers, { incidentio: { type: "http", url: "http://127.0.0.1:3132/mcp", headers: { Authorization: "Bearer ${INCIDENTIO_MCP_TOKEN}" } } });
+    assert.equal(claude.env.INCIDENTIO_MCP_TOKEN, "incidentio-token");
+    assert.ok(!claude.argv.join(" ").includes("incidentio-token"), "tokens only in the environment");
+    const codex = buildCommand({ cfg: c, engine: { kind: "codex" }, worktree: "/w", lastMessageFile: "/x" }).argv;
+    assert.ok(codex.includes('mcp_servers.incidentio.url="http://127.0.0.1:3132/mcp"'));
+    assert.ok(codex.includes("mcp_servers.incidentio.tool_timeout_sec=180"));
+    const or = buildCommand({ cfg: c, engine: { kind: "openrouter", model: "z-ai/glm" }, worktree: "/w" });
+    assert.equal(or.env.INCIDENTIO_MCP_TOKEN, undefined);
+    assert.doesNotMatch(or.env.OPENCODE_CONFIG_CONTENT, /incidentio|3132/);
+    assert.match(observeSection("Taylan", { incidentio: true }), /\*\*incident\.io\*\*.*skill_show.*read-only/);
+    assert.doesNotMatch(observeSection("Taylan", { incidentio: false, grafana: true }), /incident\.io/);
+  });
+
   // D-64: Cloudflare, read scopes only, for Claude Code and Codex only.
   it("gives Claude Code and Codex Cloudflare, never OpenRouter", () => {
     const dir = mkdtempSync(join(tmpdir(), "reads-"));

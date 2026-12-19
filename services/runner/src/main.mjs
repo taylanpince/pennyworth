@@ -2004,7 +2004,7 @@ async function startJob({ issue, instructions, event = false }) {
     const memoryText = await recallMemory(boardApi, { scope: memoryOf, engine: maint ? "openrouter" : engine.kind, log: (m, f) => log(m, { issue: issue.identifier, ...f }) });
     const memory = memoryText && (!resumed || state.get(`memory:${issue.id}`) !== memoryHash(memoryText)) ? memoryText : "";
     if (memoryText) state.set(`memory:${issue.id}`, memoryHash(memoryText));
-    // Private reads for Claude Code and Codex (D-48, D-51, D-57, D-64, D-69, D-82, D-103), and the Slack messages the task came from.
+    // Private reads for Claude Code and Codex (D-48, D-51, D-57, D-64, D-69, D-82, D-103, D-109), and the Slack messages the task came from.
     const observe = observing
       ? {
           grafana: existsSync(cfg.grafanaTokenFile),
@@ -2015,6 +2015,7 @@ async function startJob({ issue, instructions, event = false }) {
           jira: existsSync(cfg.jiraTokenFile),
           buildkite: existsSync(cfg.buildkiteTokenFile),
           ashby: existsSync(cfg.ashbyTokenFile),
+          incidentio: existsSync(cfg.incidentioTokenFile),
           sources: slackSources(`${full.description ?? ""}\n${parent?.description ?? ""}\n${instructions}`),
           gcp: { state: gcp.state, detail: gcp.detail, projects: cfg.gcp.projects, serviceAccount: cfg.gcp.federation?.serviceAccount },
           aws: aws ? { state: aws.state, detail: aws.detail, accounts: aws.accounts, unavailable: aws.unavailable, writeRoles: aws.writeRoles } : undefined,

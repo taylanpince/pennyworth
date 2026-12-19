@@ -111,6 +111,13 @@ export class BuildkiteAuth extends McpAuth {
   }
 }
 
+/** incident.io (D-109): a read-only connection, for the Engineers, the attack monitor and Alfred. */
+export class IncidentAuth extends McpAuth {
+  constructor(baseUrl: string, token: string, log?: Logger, fetchImpl?: typeof fetch) {
+    super("incident.io", "incidentio-mcp", baseUrl, token, log, fetchImpl);
+  }
+}
+
 /** Ashby, the user's recruiting system (D-103): reads for Alfred, Ursula and the jobs, notes on candidates for Alfred. */
 export class AshbyAuth extends McpAuth {
   constructor(baseUrl: string, token: string, log?: Logger, fetchImpl?: typeof fetch) {

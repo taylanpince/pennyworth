@@ -51,6 +51,8 @@ export interface Config {
   buildkite?: { url: string; token: string };
   /** ashby-mcp's sign-in endpoints (D-103): off unless the token file exists. */
   ashby?: { url: string; token: string };
+  /** incidentio-mcp's sign-in endpoints (D-109): off unless the token file exists. */
+  incidentio?: { url: string; token: string };
   /** jira-mcp's sign-in endpoints (D-69): off unless the token file exists. */
   jira?: { url: string; token: string };
   /** primer-mcp's sign-in endpoints (D-66): off unless the token file exists. */
@@ -88,6 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cloudflare: cloudflareConfig(env),
     buildkite: buildkiteConfig(env),
     ashby: ashbyConfig(env),
+    incidentio: incidentioConfig(env),
     jira: jiraConfig(env),
     primer: primerConfig(env),
     calendar: calendarConfig(env),
@@ -129,6 +132,12 @@ function buildkiteConfig(env: NodeJS.ProcessEnv): Config["buildkite"] {
   const file = env.BUILDKITE_AUTH_TOKEN_FILE ?? "/run/secrets/buildkite_auth_token";
   if (!existsSync(file)) return undefined;
   return { url: (env.BUILDKITE_SERVICE_URL ?? "http://buildkite-mcp:8093").replace(/\/+$/, ""), token: readFileSync(file, "utf8").trim() };
+}
+
+function incidentioConfig(env: NodeJS.ProcessEnv): Config["incidentio"] {
+  const file = env.INCIDENTIO_AUTH_TOKEN_FILE ?? "/run/secrets/incidentio_auth_token";
+  if (!existsSync(file)) return undefined;
+  return { url: (env.INCIDENTIO_SERVICE_URL ?? "http://incidentio-mcp:8096").replace(/\/+$/, ""), token: readFileSync(file, "utf8").trim() };
 }
 
 function ashbyConfig(env: NodeJS.ProcessEnv): Config["ashby"] {

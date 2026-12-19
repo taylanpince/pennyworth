@@ -71,6 +71,10 @@ buildkite:
 # ashby-mcp's /mcp/read on loopback (token: $PENNYWORTH_SECRETS_DIR/ashby_mcp_read_token).
 ashby:
   url: http://127.0.0.1:3131/mcp/read
+# incident.io, incidents, alerts and on-call through a read-only connection, for Claude Code and Codex jobs and the
+# attack monitor (D-109); never OpenRouter. incidentio-mcp on loopback (token: $PENNYWORTH_SECRETS_DIR/incidentio_mcp_token).
+incidentio:
+  url: http://127.0.0.1:3132/mcp
 gcp:
   # user (default): scripts/gcloud-auth.sh, the user's own access with the prompt's read-only rule (D-53),
   # and a 16-hour session. federation (D-105): Pennyworth's read-only service account, through Workload

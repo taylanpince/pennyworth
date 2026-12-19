@@ -159,6 +159,18 @@ else
   printf '  skip  buildkite (BUILDKITE_MCP_URL not set)\n'
 fi
 
+# incident.io for the runner's jobs, the attack monitor and the Assistant (D-109), on loopback; listing tools signs in.
+# Not connected yet is a skip, not a failure: it waits for Connect in Settings. A lapsed sign-in (every 28 days) fails.
+inc_health="$(curl -s -m 10 http://127.0.0.1:3132/healthz 2>/dev/null)"
+if echo "$inc_health" | grep -q '"ok":true'; then
+  inctoken="$(cat "${PENNYWORTH_SECRETS_DIR:-/nonexistent}/incidentio_mcp_token" 2>/dev/null)"
+  check "incident.io (read tools)" sh -c "curl -fsS -m 30 -X POST http://127.0.0.1:3132/mcp -H 'Authorization: Bearer $inctoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q incident_show"
+elif echo "$inc_health" | grep -qE '"state":"missing"|INCIDENTIO_MCP_URL not set'; then
+  printf '  skip  incident.io (not connected: Connect in Settings)\n'
+else
+  check "incident.io sign-in" sh -c "echo '$(echo "$inc_health" | cut -c1-140)' | grep -o '\"detail\":\"[^\"]*' | cut -d'\"' -f4 | grep . || echo 'incidentio-mcp unreachable'; exit 1"
+fi
+
 # Ashby for Alfred, Ursula and the runner's jobs (D-103), on loopback; the jobs' read endpoint, listing tools signs in.
 ashby_health="$(curl -s -m 10 http://127.0.0.1:3131/healthz 2>/dev/null)"
 if echo "$ashby_health" | grep -q '"ok":true'; then

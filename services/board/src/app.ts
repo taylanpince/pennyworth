@@ -17,7 +17,7 @@ import { MergeSchema, mergedDescription } from "./merge.js";
 import { memoryRoutes } from "./memoryapi.js";
 import { statsRoutes } from "./statsapi.js";
 import { monitorRoutes } from "./monitorapi.js";
-import { McpAuthFailed, type AshbyAuth, type BuildkiteAuth, type ClickHouseAuth, type CloudflareAuth, type GleanAuth, type GrafanaAuth, type JiraAuth, type PrimerAuth } from "./mcpauth.js";
+import { McpAuthFailed, type AshbyAuth, type BuildkiteAuth, type ClickHouseAuth, type CloudflareAuth, type GleanAuth, type GrafanaAuth, type IncidentAuth, type JiraAuth, type PrimerAuth } from "./mcpauth.js";
 import { GoogleAuthFailed, loopbackPort, type GoogleAuth } from "./google.js";
 import { Paperclip, PaperclipError, type Issue } from "./paperclip.js";
 import { TelegramAuthFailed, type TelegramAuth } from "./telegram.js";
@@ -66,6 +66,8 @@ export interface AppOptions {
   buildkite?: BuildkiteAuth;
   /** Ashby sign-in state and sign-in (D-103); no sign-in without it. */
   ashby?: AshbyAuth;
+  /** incident.io sign-in state and sign-in (D-109); no sign-in without it. */
+  incidentio?: IncidentAuth;
   /** Jira and Confluence sign-ins, one per Atlassian account (D-69); no banner and no sign-in without it. */
   jira?: JiraAuth;
   /** Primer sign-in state and sign-in (D-66). */
@@ -92,7 +94,7 @@ type Caller = { kind: "local" } | { kind: "device"; session: Session } | { kind:
 const REF = /^(?:[0-9a-f-]{36}|[A-Z][A-Z0-9]{1,9}-\d{1,7})$/;
 const RECENT_MS = 48 * 3_600_000;
 /** The OAuth proxies whose sign-in can also finish by pasting the callback address into Settings (D-92). */
-const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite", "ashby"] as const;
+const PASTE_SIGN_INS = ["glean", "grafana", "clickhouse", "cloudflare", "jira", "primer", "buildkite", "ashby", "incidentio"] as const;
 
 // The page and its assets only. Remote images are blocked too (tracking pixels in email/Slack text).
 const SECURITY_HEADERS: Record<string, string> = {
@@ -937,7 +939,7 @@ export function createApp(opts: AppOptions): Server {
   const connectionFlows = new Map<string, { state: string; expires: number }>();
   async function connectionsNow(maxAgeMs: number) {
     const ask = <T,>(p: Promise<T> | undefined) => (p ? p.then((v) => v ?? null, () => null) : Promise.resolve(undefined));
-    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby, calendar] = await Promise.all([
+    const [google, telegram, slack, whatsapp, glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby, incidentio, calendar] = await Promise.all([
       ask(opts.google?.status(maxAgeMs)),
       ask(opts.telegram?.status(maxAgeMs)),
       ask(opts.slackAuth?.call("GET", "status") as Promise<{ configured?: boolean; connected?: boolean }> | undefined),
@@ -950,9 +952,10 @@ export function createApp(opts: AppOptions): Server {
       ask(opts.primer?.status(maxAgeMs)),
       ask(opts.buildkite?.status(maxAgeMs)),
       ask(opts.ashby?.status(maxAgeMs)),
+      ask(opts.incidentio?.status(maxAgeMs)),
       ask(opts.calendar ? calendarStatus(opts.calendar.url, opts.calendar.token) : undefined),
     ]);
-    const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby }).filter(([, v]) => v !== undefined));
+    const proxies = Object.fromEntries(Object.entries({ glean, grafana, clickhouse, cloudflare, jira, primer, buildkite, ashby, incidentio }).filter(([, v]) => v !== undefined));
     // After a board restart there's no report from the laptop yet: ask for one (the runner answers within 30 seconds).
     if (!shared.host) shared.checkHost = true;
     return {
@@ -1468,7 +1471,7 @@ export function createApp(opts: AppOptions): Server {
   }
 
   /**
-   * Sign in to Glean (D-38), Grafana, ClickHouse (D-57), Cloudflare (D-64), Buildkite (D-82), Ashby (D-103) or Jira (D-69, each sign-in adds an Atlassian
+   * Sign in to Glean (D-38), Grafana, ClickHouse (D-57), Cloudflare (D-64), Buildkite (D-82), Ashby (D-103), incident.io (D-109) or Jira (D-69, each sign-in adds an Atlassian
    * account): /<service>/connect sends the browser to
    * the service's sign-in, which sends it back to the callback, and the proxy keeps the token. On the
    * laptop's loopback address only, like Google's Reconnect: the sign-in client is registered for that
@@ -1484,6 +1487,7 @@ export function createApp(opts: AppOptions): Server {
     primer: { name: "Primer", secret: "primer_auth_token", connect: "/primer/connect", callback: "/primer/callback" },
     buildkite: { name: "Buildkite", secret: "buildkite_auth_token", connect: "/buildkite/connect", callback: "/buildkite/callback" },
     ashby: { name: "Ashby", secret: "ashby_auth_token", connect: "/ashby/connect", callback: "/ashby/callback" },
+    incidentio: { name: "incident.io", secret: "incidentio_auth_token", connect: "/incidentio/connect", callback: "/incidentio/callback" },
   } as const;
   const signInFor = (path: string) => (Object.keys(SIGN_INS) as (keyof typeof SIGN_INS)[]).find((k) => SIGN_INS[k].connect === path || SIGN_INS[k].callback === path);
 

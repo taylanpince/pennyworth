@@ -24,7 +24,7 @@ services:
       - /bin/sh
       - -c
       # Also exports the bearer tokens Codex sends to ops-mcp, google-workspace-mcp, slack-mcp, telegram-mcp, primer-mcp, glean-mcp, github-mcp,
-      # clickhouse-mcp, cloudflare-mcp, jira-mcp, buildkite-mcp and ashby-mcp (bearer_token_env_var in the shared Codex config). $$ escapes compose interpolation.
+      # clickhouse-mcp, cloudflare-mcp, jira-mcp, buildkite-mcp, ashby-mcp and incidentio-mcp (bearer_token_env_var in the shared Codex config). $$ escapes compose interpolation.
       - >-
         export BETTER_AUTH_SECRET="$$(cat /run/secrets/paperclip_auth_secret)"
         PAPERCLIP_AGENT_JWT_SECRET="$$(cat /run/secrets/paperclip_agent_jwt_secret)"
@@ -40,6 +40,7 @@ services:
         PENNYWORTH_JIRA_MCP_TOKEN="$$(cat /run/secrets/jira_mcp_token)"
         PENNYWORTH_BUILDKITE_MCP_TOKEN="$$(cat /run/secrets/buildkite_mcp_token)"
         PENNYWORTH_ASHBY_MCP_TOKEN="$$(cat /run/secrets/ashby_mcp_token)"
+        PENNYWORTH_INCIDENTIO_MCP_TOKEN="$$(cat /run/secrets/incidentio_mcp_token)"
         PENNYWORTH_BOARD_TOKEN="$$(cat /run/secrets/board_internal_token)"
         PENNYWORTH_WHATSAPP_MCP_TOKEN="$$(cat /run/secrets/whatsapp_mcp_token 2>/dev/null || true)"
         PENNYWORTH_CALENDAR_WRITE_TOKEN="$$(cat /run/secrets/calendar_write_token 2>/dev/null || true)"
@@ -88,6 +89,8 @@ services:
       - buildkite_mcp_token
       # Ashby (D-103): the Assistant's reads and notes on candidates, the Writer's reads (enabled_tools).
       - ashby_mcp_token
+      # The Assistant's incident.io reads (D-109).
+      - incidentio_mcp_token
       # The Assistant's calendar writes (D-90).
       - calendar_mcp_token
       # The board's internal API, for the Assistant's task_schedule / task_recurring (D-25).
@@ -448,6 +451,38 @@ services:
       - backplane
       - egress
 
+  # incident.io through its hosted MCP server (INCIDENTIO_MCP_URL, mcp.incident.io/mcp): incidents, alerts, on-call
+  # schedules and escalations, follow-ups and post-mortems, for the runner's Engineer jobs, the attack monitor and the
+  # Assistant (D-109). Signed in from Settings with a connection made "Read only" on incident.io's screen, checked after
+  # the sign-in and on every reconnect, so incident.io refuses every change (services/incidentio-mcp/src/policy.ts).
+  incidentio-mcp:
+    <<: *hardening
+    build: ./services/incidentio-mcp
+    image: pennyworth/incidentio-mcp:local
+    user: "${PUID:-1000}:${PGID:-100}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    environment:
+      INCIDENTIO_MCP_URL: "${INCIDENTIO_MCP_URL-https://mcp.incident.io/mcp}"
+      INCIDENTIO_STATE_DIR: /state
+      MCP_TOKEN_FILE: /run/secrets/incidentio_mcp_token
+      # The board's sign-in endpoints: state, and starting or finishing a sign-in.
+      INCIDENTIO_AUTH_TOKEN_FILE: /run/secrets/incidentio_auth_token
+    volumes:
+      # Read-write: the registered client and the token pair, refreshed here.
+      - ${PENNYWORTH_SECRETS_DIR}/incidentio:/state
+    secrets:
+      - incidentio_mcp_token
+      - incidentio_auth_token
+    dns: [1.1.1.1, 8.8.8.8]   # see paperclip
+    ports:
+      # Loopback only, for the runner's Engineer jobs and the attack monitor on the host: /mcp, bearer token.
+      - "127.0.0.1:3132:8096"
+    networks:
+      - backplane
+      - egress
+
   # Ashby, the user's recruiting system, through Ashby's MCP server (ASHBY_MCP_URL, mcp.ashbyhq.com/mcp/v1), signed in
   # from Settings (D-103): candidates, resumes and application answers, jobs and pipelines. Its one scope reads and
   # writes, so the tool lists are the boundary (services/ashby-mcp/src/policy.ts): /mcp, reads and a note on a candidate
@@ -582,6 +617,7 @@ services:
       - primer_auth_token   # Primer sign-in state and sign-in only (D-66); not the MCP tokens
       - buildkite_auth_token # Buildkite sign-in state and sign-in only (D-82); not the MCP token
       - ashby_auth_token    # Ashby sign-in state and sign-in only (D-103); not the MCP tokens
+      - incidentio_auth_token # incident.io sign-in state and sign-in only (D-109); not the MCP token
       - calendar_gate_token  # calendar-mcp asking the board to check a write, and its sign-in state for Settings (D-90)
     ports:
       - "127.0.0.1:3120:3120"
@@ -672,6 +708,10 @@ secrets:
     file: ${PENNYWORTH_SECRETS_DIR}/ashby_mcp_read_token
   ashby_auth_token:
     file: ${PENNYWORTH_SECRETS_DIR}/ashby_auth_token
+  incidentio_mcp_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/incidentio_mcp_token
+  incidentio_auth_token:
+    file: ${PENNYWORTH_SECRETS_DIR}/incidentio_auth_token
   jira_mcp_token:
     file: ${PENNYWORTH_SECRETS_DIR}/jira_mcp_token
   jira_mcp_read_token:

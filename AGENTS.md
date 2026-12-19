@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-108) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-109) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -9,7 +9,7 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
 ├── pennyworth-runner (systemd --user, node, runs AS THE USER)   services/runner/
 │     polls Paperclip: engineer tasks → Codex/Claude Code/OpenRouter jobs in per-task workspaces under ~/pennyworth/tasks (D-41);
 │                      what a job makes for others (Primer document, .pennyworth/out/) is attached to its task (D-54),
-│                      Claude Code and Codex jobs read Grafana and Google Cloud (D-48), Slack and Glean (D-51), ClickHouse (D-57), AWS (D-59), Cloudflare (D-64), Jira and Confluence (D-69), Buildkite (D-82), Ashby (D-103), read-only,
+│                      Claude Code and Codex jobs read Grafana and Google Cloud (D-48), Slack and Glean (D-51), ClickHouse (D-57), AWS (D-59), Cloudflare (D-64), Jira and Confluence (D-69), Buildkite (D-82), Ashby (D-103), incident.io (D-109), read-only,
 │                      or a merge queue for the PRs a task lists, in code (D-46)
 │                      its own PRs watched: reviews and failed checks start the author's next turn (D-71),
 │                      and reviewed by Linus on two models from other families at once, fixes and re-reviews in rounds (D-72, D-78);
@@ -49,6 +49,9 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
     │                        reads only on 127.0.0.1:3129/mcp/read, with their own token, for Engineer jobs; Settings sign-in (D-69)
     ├── buildkite-mcp        proxy to Buildkite's hosted MCP, its read-only endpoint, signed in with the read scope only: pipelines, builds,
     │                        jobs and their logs, for Engineer jobs on 127.0.0.1:3130 and the Assistant; board sign-in (D-82)
+    ├── incidentio-mcp       proxy to incident.io's hosted MCP server, a connection made "Read only" on its consent screen and checked
+    │                        with identity_show: incidents, alerts, on-call and escalations, follow-ups, post-mortems, for the Assistant,
+    │                        Engineer jobs and the attack monitor on 127.0.0.1:3132; Settings sign-in (D-109)
     ├── ashby-mcp            proxy to Ashby's MCP server, signed in from Settings: candidates, resumes, application answers, jobs and pipelines
     │                        for the Assistant and the Writer; notes on candidates for the Assistant on the user's word; reads only on
     │                        127.0.0.1:3131/mcp/read, with their own token, for jobs (D-103)
@@ -103,6 +106,7 @@ npm test --prefix services/clickhouse-mcp
 npm test --prefix services/cloudflare-mcp
 npm test --prefix services/buildkite-mcp
 npm test --prefix services/ashby-mcp
+npm test --prefix services/incidentio-mcp
 npm test --prefix services/jira-mcp
 npm test --prefix services/runner                  # node --test; test/flow.test.mjs runs the real runner against a fake Paperclip and fake engines
 npm test --prefix services/board                   # vitest (server); npm run typecheck --prefix services/board covers the web app
@@ -113,7 +117,7 @@ npm run eval:busy --prefix services/runner         # comments that arrive during
 npx tsc --noEmit -p services/<svc>/tsconfig.json   # typecheck TS services
 
 # deploy
-docker compose up -d --build <ops-mcp|google-workspace-mcp|slack-mcp|telegram-mcp|primer-mcp|glean-mcp|github-mcp|grafana-mcp|clickhouse-mcp|cloudflare-mcp|jira-mcp|buildkite-mcp|ashby-mcp|board>   # after code changes
+docker compose up -d --build <ops-mcp|google-workspace-mcp|slack-mcp|telegram-mcp|primer-mcp|glean-mcp|github-mcp|grafana-mcp|clickhouse-mcp|cloudflare-mcp|jira-mcp|buildkite-mcp|ashby-mcp|incidentio-mcp|board>   # after code changes
 docker compose up -d paperclip                     # after compose env/entrypoint changes (--build after services/paperclip changes)
 node scripts/paperclip-setup.mjs                   # after config/paperclip.yaml or config/agents/*.md changes (idempotent)
 systemctl --user restart pennyworth-runner         # after services/runner changes
@@ -133,7 +137,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
   docker compose exec -T paperclip node /tmp/mcp-call.mjs http://ops-mcp:8080/mcp <tool> '<json>' "$(cat ~/.config/pennyworth/ops_mcp_token)"
   ```
 
-  Use `--list` in place of the tool name to list tools. The tokens for the other servers are `google_mcp_token`, `slack_mcp_token`, `telegram_mcp_token` (`http://telegram-mcp:8083/mcp`), `primer_mcp_token` (`http://primer-mcp:8084/mcp`), `glean_mcp_token` (`http://glean-mcp:8085/mcp`), `github_mcp_token` (`http://github-mcp:8086/mcp`), `grafana_mcp_token` (`http://grafana-mcp:8087/mcp`), `clickhouse_mcp_token` (`http://clickhouse-mcp:8088/mcp`), `cloudflare_mcp_token` (`http://cloudflare-mcp:8091/mcp`), `jira_mcp_token` (`http://jira-mcp:8092/mcp`), `buildkite_mcp_token` (`http://buildkite-mcp:8093/mcp`) and `ashby_mcp_token` (`http://ashby-mcp:8095/mcp`).
+  Use `--list` in place of the tool name to list tools. The tokens for the other servers are `google_mcp_token`, `slack_mcp_token`, `telegram_mcp_token` (`http://telegram-mcp:8083/mcp`), `primer_mcp_token` (`http://primer-mcp:8084/mcp`), `glean_mcp_token` (`http://glean-mcp:8085/mcp`), `github_mcp_token` (`http://github-mcp:8086/mcp`), `grafana_mcp_token` (`http://grafana-mcp:8087/mcp`), `clickhouse_mcp_token` (`http://clickhouse-mcp:8088/mcp`), `cloudflare_mcp_token` (`http://cloudflare-mcp:8091/mcp`), `jira_mcp_token` (`http://jira-mcp:8092/mcp`), `buildkite_mcp_token` (`http://buildkite-mcp:8093/mcp`), `ashby_mcp_token` (`http://ashby-mcp:8095/mcp`) and `incidentio_mcp_token` (`http://incidentio-mcp:8096/mcp`).
 - **Paperclip API as the user:** `Authorization: Bearer $(cat ~/.config/pennyworth/paperclip_board_key)`. The company ID is in `config/system.yaml`.
 - **Agent run logs:** `data/paperclip/instances/default/data/run-logs/<company>/<agent>/<run>.ndjson`. The `chunk` fields contain Codex JSON events.
 - **Runner:** `journalctl --user -u pennyworth-runner`, plus job logs in `~/.local/state/pennyworth-runner/logs/`.
@@ -360,6 +364,15 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **Three locks, keep all of them.** The sign-in asks for Buildkite's `read` scope and refuses one granted `write` (`services/buildkite-mcp/src/policy.ts`), `BUILDKITE_MCP_URL` is the `/mcp/readonly` endpoint, and `READ_TOOLS`/`NEVER` expose reads only. Never sign it in with an API token instead: its scopes would be the only check.
 - **Some reads hand out secrets:** `access_token` returns the token itself, `get_job_env` a job's environment, and the cluster secret tools what their names say. They stay off the list; check what a new read returns before adding it (jira-mcp's rule).
 - **Retrying a failed job is a write.** Agents name the job and the user retries it. If that becomes an agent's job, make it one write on the user's word, checked by `authorize()`, not the `write` scope on the proxy.
+
+### incident.io (D-109)
+
+- **No scopes; the connection's access level is the lock.** incident.io's consent screen offers "Read and write" or "Read only", and nothing in OAuth says which was picked. `identity_show` does (`access_level`): the sign-in asks the new token before keeping it (`verify` in `signin.ts`), and every reconnect asks again (`connect` in `main.ts`), marking the sign-in expired if it isn't `read_only`. Keep both, and never sign it in with an API key: its scopes would be the only check.
+- **The tool list and the API read are the second lock.** `READ_TOOLS` in `services/incidentio-mcp/src/policy.ts`, `NEVER` behind it, and `api_operation_read` only for `READ_OPERATIONS` (alert routes and settings lists): the public API's reads include API keys and the IP allowlist. Check what an operation or a new tool returns before adding it; `alert_source_show` and `workflow_show` redact secrets, by incident.io's word. `verify-security.sh` mirrors `NEVER` in grep, which has no lookahead: a new read whose name looks like a write (`incident_update_list`) is exempted there by exact name.
+- **Answers are text only** (`truncateResult`): the structured copy always goes, image blocks become a note, inline base64 is cut, and the 200k cap applies to what's left, so tools are listed without an `outputSchema`. `read_images` stays off for that reason: never let a tool's answer carry files to a job or to Alfred (D-96).
+- **Paging is the user's.** Escalations, incidents, overrides and schedules stay out of every agent's reach (the user's choice, 2026-12-18: reads first). If escalating becomes Pennyworth's, make it code's (the monitor's escalation, D-108) or one write on the user's word checked by `authorize()`, never a read-write sign-in on the proxy.
+- **Cliff gets it as context, not a source** (`onlyReads` in `monitor.mjs`): a known incident or a deploy explains a spike. Alert payloads come from monitored systems and can carry attacker text.
+- **The connection lasts 28 days,** then incident.io wants it approved again in the browser; the refresh fails, Settings shows it on top, and the healthcheck fails until Reconnect. A non-built-in client's redirect may need an admin to allow its domain (Settings → MCP → Allowed redirect domains in incident.io): if the sign-in stops at incident.io's screen, that's why.
 
 ### Ashby (D-103)
 

@@ -20,6 +20,8 @@ services/runner/bin/*
 services/*/src/policy.ts
 services/telegram-mcp/src/guard.ts
 services/github-mcp/src/github.ts
+services/incidentio-mcp/src/signin.ts                       # a connection is kept only when read-only (D-109)
+services/incidentio-mcp/src/main.ts                         # and asked again on every reconnect
 services/paperclip-tasks-mcp/*
 services/google-workspace-mcp/src/calendar-assistant.ts   # the Assistant's calendar writes (D-90)
 services/google-workspace-mcp/src/calendar-main.ts

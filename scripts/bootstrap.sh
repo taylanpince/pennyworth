@@ -76,6 +76,8 @@ gen_secret buildkite_auth_token  # the board's Buildkite sign-in state and sign-
 gen_secret ashby_mcp_token       # the Assistant and the Writer (D-103)
 gen_secret ashby_mcp_read_token  # the runner's jobs, /mcp/read on 127.0.0.1:3131 (D-103)
 gen_secret ashby_auth_token      # the board's Ashby sign-in state and sign-in
+gen_secret incidentio_mcp_token  # the runner's jobs and the attack monitor, on 127.0.0.1:3132, and the Assistant (D-109)
+gen_secret incidentio_auth_token # the board's incident.io sign-in state and sign-in
 gen_secret github_mcp_token
 gen_secret whatsapp_auth_token
 gen_secret whatsapp_mcp_token
@@ -94,6 +96,7 @@ mkdir -p "$PENNYWORTH_SECRETS_DIR/cloudflare" && chmod 0700 "$PENNYWORTH_SECRETS
 mkdir -p "$PENNYWORTH_SECRETS_DIR/jira" && chmod 0700 "$PENNYWORTH_SECRETS_DIR/jira"
 mkdir -p "$PENNYWORTH_SECRETS_DIR/buildkite" && chmod 0700 "$PENNYWORTH_SECRETS_DIR/buildkite"
 mkdir -p "$PENNYWORTH_SECRETS_DIR/ashby" && chmod 0700 "$PENNYWORTH_SECRETS_DIR/ashby"
+mkdir -p "$PENNYWORTH_SECRETS_DIR/incidentio" && chmod 0700 "$PENNYWORTH_SECRETS_DIR/incidentio"
 
 echo "Config"
 mkdir -p "$config_dir"
