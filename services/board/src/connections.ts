@@ -43,7 +43,7 @@ const SECTION_OF: Record<string, ConnectionSection> = {
 export type ConnectionState = "ok" | "attention" | "off" | "unset" | "unknown";
 
 export interface ConnectionAccount {
-  /** The proxy's id for the sign-in, where accounts are added and removed one by one (Jira, D-69). */
+  /** The proxy's id for the sign-in, where accounts are added and removed one by one (Jira, D-69; Cloudflare logins). */
   id?: string;
   label: string;
   state: ConnectionState;
@@ -54,7 +54,7 @@ export interface ConnectionAccount {
 export type ConnectionAction =
   /**
    * A sign-in on the board's own page (/<service>/connect), on the laptop's loopback address only. With `multiple`,
-   * each sign-in adds an account (or reconnects that account), and an account can be removed (Jira, D-69).
+   * each sign-in adds an account (or reconnects that account), and an account can be removed (Jira, D-69; Cloudflare's logins).
    */
   | { kind: "connect"; href: string; multiple?: true }
   /** A sign-in form on the Settings page itself. */
@@ -125,9 +125,12 @@ const worst = (states: ConnectionState[], empty: ConnectionState): ConnectionSta
   return empty;
 };
 
+/** Proxies holding several sign-ins, added and removed one by one: Atlassian accounts (D-69), Cloudflare logins (Sequence's, Polygon's SSO). */
+export const MULTIPLE = new Set(["jira", "cloudflare"]);
+
 function mcpProxy(id: string, s: McpAuthStatus | null | undefined, env: string): Pick<Connection, "state" | "detail" | "since" | "accounts" | "action"> {
   if (s === undefined) return { state: "unset", accounts: [], action: { kind: "setup", note: `Set ${env} in .env and recreate ${id}-mcp and the board.` } };
-  const action: ConnectionAction = { kind: "connect", href: `/${id}/connect`, ...(id === "jira" ? { multiple: true as const } : {}) };
+  const action: ConnectionAction = { kind: "connect", href: `/${id}/connect`, ...(MULTIPLE.has(id) ? { multiple: true as const } : {}) };
   if (!s) return { state: "unknown", detail: `${id}-mcp didn't answer`, accounts: [], action };
   if (!s.configured) return { state: "unset", accounts: [], action: { kind: "setup", note: `Set ${env} in .env and recreate ${id}-mcp.` } };
   const toState = (x: McpAuthStatus["state"]): ConnectionState => (x === "ok" ? "ok" : x === "expired" ? "attention" : x === "missing" ? "off" : "unknown");
@@ -239,7 +242,7 @@ export function connectionsView(i: ConnectionInputs): Connection[] {
     ["glean", "Glean", "GLEAN_MCP_URL", "The company's search across Slack, Drive, Confluence, Jira, GitHub and people.", "Alfred, Ursula and the Engineers"],
     ["grafana", "Grafana", "GRAFANA_URL", "Logs, metrics, traces, dashboards and alerts, with read and query scopes only.", "the Engineers"],
     ["clickhouse", "ClickHouse", "CLICKHOUSE_MCP_URL", "ClickHouse Cloud: services, schemas and checked SELECT queries.", "Alfred and the Engineers"],
-    ["cloudflare", "Cloudflare", "CLOUDFLARE_MCP_URL", "Every Cloudflare account and zone you can see, with read scopes only.", "Alfred and the Engineers"],
+    ["cloudflare", "Cloudflare", "CLOUDFLARE_MCP_URL", "Every Cloudflare account and zone your logins can see, with read scopes only. Add a login for another company's SSO (Polygon's Okta): sign out of Cloudflare first, or use a private window.", "Alfred and the Engineers"],
     ["buildkite", "Buildkite", "BUILDKITE_MCP_URL", "Pipelines, builds, jobs and their logs, artifacts and test results, with the read scope only.", "Alfred and the Engineers"],
     ["incidentio", "incident.io", "INCIDENTIO_MCP_URL", "Incidents, alerts, on-call schedules and escalations, follow-ups and post-mortems, read-only: choose Read only on incident.io's screen. It asks again every 28 days.", "the Engineers, the attack monitor and Alfred"],
     ["ashby", "Ashby", "ASHBY_MCP_URL", "Candidates, resumes and application answers, jobs and their pipelines: reads, and notes on candidates when you ask Alfred. Never moves, archives or contacts anyone.", "Alfred, Ursula and the Engineers"],

@@ -176,8 +176,9 @@ describe("Jira: one sign-in per Atlassian account (D-69)", () => {
       { id: "e5f6a7b8", label: accounts[1]!.label, state: "attention", detail: "invalid_grant" },
     ]);
     expect(byId({ ...base, proxies: { jira: { state: "missing", configured: true, since: "t", accounts: [] } } }).jira).toMatchObject({ state: "off", accounts: [] });
-    // Only Jira adds accounts one by one.
-    expect(byId({ ...base, proxies: { cloudflare: { state: "ok", configured: true, since: "t" } } }).cloudflare!.action).toEqual({ kind: "connect", href: "/cloudflare/connect" });
+    // Jira and Cloudflare add accounts one by one; the rest have one sign-in.
+    expect(byId({ ...base, proxies: { cloudflare: { state: "ok", configured: true, since: "t" } } }).cloudflare!.action).toEqual({ kind: "connect", href: "/cloudflare/connect", multiple: true });
+    expect(byId({ ...base, proxies: { grafana: { state: "ok", configured: true, since: "t" } } }).grafana!.action).toEqual({ kind: "connect", href: "/grafana/connect" });
   });
 
   it("signs in with its own callback and removes an account from the laptop only", async () => {
@@ -219,6 +220,50 @@ describe("Jira: one sign-in per Atlassian account (D-69)", () => {
       expect((await call(app, "DELETE", "/api/connections/jira/accounts/ffffffff", headers)).status).toBe(404);
       const before = seen.length;
       expect((await call(lan, "DELETE", "/api/connections/jira/accounts/a1b2c3d4", { ...headers, host: "pennyworth.local:3121" })).status).toBe(403);
+      expect(seen.length).toBe(before);
+    } finally {
+      app.close();
+      lan.close();
+      store.close();
+    }
+  });
+});
+
+describe("Cloudflare: one sign-in per login (Sequence's, Polygon's SSO)", () => {
+  it("removes a login from the laptop only, through cloudflare-mcp", async () => {
+    const seen: { path: string; body: unknown }[] = [];
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const cloudflare = new CloudflareAuth("http://cf", "t", undefined, (async (u: string | URL, init?: RequestInit) => {
+      const path = new URL(String(u)).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      seen.push({ path, body });
+      if (path === "/auth/remove") return body.account === "a1b2c3d4" ? json({ ok: true }) : json({ error: "no such login" }, 404);
+      return json({}, 404);
+    }) as typeof fetch);
+    const store = new Store(":memory:");
+    const opts = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", cloudflare };
+    const app = createApp({ ...opts, allowedHosts: ["localhost:3120"], mode: "local" });
+    const lan = createApp({ ...opts, allowedHosts: ["pennyworth.local:3121"], mode: "lan", lan: { url: "http://pennyworth.local:3121", hosts: ["pennyworth.local:3121"], clients: ["127.0.0.0/8"] } as never });
+    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    await new Promise<void>((r) => lan.listen(0, "127.0.0.1", r));
+    const call = (s: typeof app, path: string, host: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port: (s.address() as AddressInfo).port, method: "DELETE", path, headers: { host, "content-type": "application/json", "x-pennyworth-board": "1" } }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode!));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect(await call(app, "/api/connections/cloudflare/accounts/a1b2c3d4", "localhost:3120")).toBe(200);
+      expect(seen.at(-1)).toEqual({ path: "/auth/remove", body: { account: "a1b2c3d4" } });
+      expect(await call(app, "/api/connections/cloudflare/accounts/ffffffff", "localhost:3120")).toBe(404);
+      // No Jira sign-in on this board: its route says so rather than reaching Cloudflare.
+      const before = seen.length;
+      expect(await call(app, "/api/connections/jira/accounts/a1b2c3d4", "localhost:3120")).toBe(404);
+      expect(await call(lan, "/api/connections/cloudflare/accounts/a1b2c3d4", "pennyworth.local:3121")).toBe(403);
+      expect(await call(app, "/api/connections/grafana/accounts/a1b2c3d4", "localhost:3120")).toBe(404);
       expect(seen.length).toBe(before);
     } finally {
       app.close();

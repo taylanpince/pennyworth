@@ -67,11 +67,10 @@ describe("sign-in", () => {
     return { calls, fetchImpl };
   }
 
-  it("finds the sign-in server, asks for the read scopes only, and stores the token", async () => {
+  it("finds the sign-in server, asks for the read scopes only, and returns the token", async () => {
     const dir = tmp();
     const { calls, fetchImpl } = fakeCloudflare();
-    const tokens = new TokenStore(join(dir, "token.json"));
-    const signIn = new SignIn(MCP, join(dir, "client.json"), tokens, fetchImpl);
+    const signIn = new SignIn(MCP, join(dir, "client.json"), fetchImpl);
     const { url } = await signIn.start("http://127.0.0.1:3120/cloudflare/callback");
     const u = new URL(url);
     expect(u.origin + u.pathname).toBe("https://mcp.cloudflare.com/authorize");
@@ -79,25 +78,23 @@ describe("sign-in", () => {
     expect(u.searchParams.get("scope")!.split(" ")).toEqual([...readScopes(SUPPORTED), "offline_access"]);
     expect(statSync(join(dir, "client.json")).mode & 0o777).toBe(0o600);
 
-    await signIn.finish(u.searchParams.get("state")!, "the-code");
+    const got = await signIn.finish(u.searchParams.get("state")!, "the-code");
     const token = calls.find((c) => c.url.endsWith("/token"))!;
     expect(Object.fromEntries(new URLSearchParams(token.body))).toMatchObject({ grant_type: "authorization_code", code: "the-code", client_id: "pw-client", resource: MCP });
-    expect(JSON.parse(readFileSync(join(dir, "token.json"), "utf8"))).toMatchObject({ access_token: "at", refresh_token: "rt", client_id: "pw-client", token_endpoint: "https://mcp.cloudflare.com/token", resource: MCP });
-    expect(tokens.status().state).toBe("ok");
+    expect(got).toMatchObject({ access_token: "at", refresh_token: "rt", client_id: "pw-client", token_endpoint: "https://mcp.cloudflare.com/token", resource: MCP });
     await expect(signIn.finish(u.searchParams.get("state")!, "again")).rejects.toThrow(SignInError);
   });
 
-  it("refuses a sign-in that comes back with write scopes, and keeps no token", async () => {
+  it("refuses a sign-in that comes back with write scopes", async () => {
     const dir = tmp();
-    const signIn = new SignIn(MCP, join(dir, "client.json"), new TokenStore(join(dir, "token.json")), fakeCloudflare({ granted: "user:read dns.read dns.write" }).fetchImpl);
+    const signIn = new SignIn(MCP, join(dir, "client.json"), fakeCloudflare({ granted: "user:read dns.read dns.write" }).fetchImpl);
     const { url } = await signIn.start("http://127.0.0.1:3120/cloudflare/callback");
     await expect(signIn.finish(new URL(url).searchParams.get("state")!, "c")).rejects.toThrow(/dns\.write/);
-    expect(existsSync(join(dir, "token.json"))).toBe(false);
   });
 
   it("refuses non-loopback redirects and servers without registration", async () => {
     const dir = tmp();
-    const signIn = new SignIn(MCP, join(dir, "client.json"), new TokenStore(join(dir, "token.json")), fakeCloudflare({ register: false }).fetchImpl);
+    const signIn = new SignIn(MCP, join(dir, "client.json"), fakeCloudflare({ register: false }).fetchImpl);
     await expect(signIn.start("https://evil.example/cb")).rejects.toThrow(/loopback/);
     await expect(signIn.start("http://127.0.0.1:3120/cloudflare/callback")).rejects.toThrow(/registration/);
     expect(existsSync(join(dir, "client.json"))).toBe(false);

@@ -875,19 +875,21 @@ export function createApp(opts: AppOptions): Server {
       },
     },
     {
-      // Signing one Atlassian account out of Jira (D-69), from Settings on the laptop only, like signing in.
+      // Signing one Atlassian account out of Jira (D-69), or one Cloudflare login, from Settings on the laptop only, like signing in.
       method: "DELETE",
-      path: /^\/api\/connections\/jira\/accounts\/([a-z0-9]{1,32})$/,
+      path: /^\/api\/connections\/(jira|cloudflare)\/accounts\/([a-z0-9]{1,32})$/,
       localOnly: true,
       handle: async (m) => {
-        if (!opts.jira) throw new HttpError(404, "Jira sign-in isn't set up on the board (no jira_auth_token)");
+        const service = m[1] as "jira" | "cloudflare";
+        const auth = opts[service];
+        if (!auth) throw new HttpError(404, `${service === "jira" ? "Jira" : "Cloudflare"} sign-in isn't set up on the board (no ${service}_auth_token)`);
         try {
-          await opts.jira.remove(m[1]!);
+          await auth.remove(m[2]!);
         } catch (err) {
           if (err instanceof McpAuthFailed) throw new HttpError(404, err.message);
           throw err;
         }
-        log.info({ account: m[1] }, "Jira account removed");
+        log.info({ service, account: m[2] }, "account removed");
         return { ok: true };
       },
     },

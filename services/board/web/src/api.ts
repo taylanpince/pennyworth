@@ -92,7 +92,7 @@ export const api = {
   hideBanner: (id: string, since: string) => call<{ hiddenBanners: Record<string, string> }>("POST", `/api/banners/${id}/hide`, { since }),
   showBanner: (id: string) => call<{ hiddenBanners: Record<string, string> }>("POST", `/api/banners/${id}/show`, {}),
   checkConnections: () => call<Connections>("POST", "/api/connections/check", {}),
-  removeJiraAccount: (id: string) => call<{ ok: true }>("DELETE", `/api/connections/jira/accounts/${id}`),
+  removeAccount: (service: "jira" | "cloudflare", id: string) => call<{ ok: true }>("DELETE", `/api/connections/${service}/accounts/${id}`),
   signIn: (provider: string) => call<{ session: SignInSession | null; runnerOnline: boolean }>("GET", `/api/connections/signin/${provider}`),
   /** A provider's sign-in, finished by pasting the address it sends the browser back to (D-92). */
   startPasteSignIn: (provider: string) => call<{ url: string }>("POST", `/api/connections/${provider}/start`, {}),

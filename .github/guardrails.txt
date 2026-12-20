@@ -22,6 +22,8 @@ services/telegram-mcp/src/guard.ts
 services/github-mcp/src/github.ts
 services/incidentio-mcp/src/signin.ts                       # a connection is kept only when read-only (D-109)
 services/incidentio-mcp/src/main.ts                         # and asked again on every reconnect
+services/cloudflare-mcp/src/signin.ts                       # read scopes only, a sign-in granted more refused (D-64)
+services/cloudflare-mcp/src/logins.ts                       # every login kept only from that sign-in (D-110)
 services/paperclip-tasks-mcp/*
 services/google-workspace-mcp/src/calendar-assistant.ts   # the Assistant's calendar writes (D-90)
 services/google-workspace-mcp/src/calendar-main.ts
