@@ -341,10 +341,12 @@ bad_ch="$(echo "$ch_tools" | grep -Ev '^(get_organizations|get_services_list|get
   && grep -qE 'const EXTERNAL = .*url.*s3.*remote.*file.*executable' services/clickhouse-mcp/src/policy.ts \
   && pass "clickhouse-mcp asks for mcp:access only and checks every query (one read statement, no external table functions, no SETTINGS)" || fail "clickhouse-mcp: scopes or query check changed"
 # Cloudflare (D-64): execute runs any API request, so the sign-in's scopes are the boundary: reads only, and a
-# sign-in granted anything more is refused.
+# sign-in granted anything more is refused. Every login (D-110) is stored from that checked sign-in and nothing else.
 grep -qF 'export const READ_SCOPE = /^(user:read|account:read|[a-z0-9_-]+\.(read|metadata_read|content_read))$/;' services/cloudflare-mcp/src/policy.ts \
   && grep -q 'const reads = readScopes(supported);' services/cloudflare-mcp/src/signin.ts && grep -q 'const writes = granted ? writeScopes(granted) : \[\];' services/cloudflare-mcp/src/signin.ts \
   && [ "$(sed -n 's/^export const READ_TOOLS = \[\(.*\)\];/\1/p' services/cloudflare-mcp/src/policy.ts | tr -d '" ')" = "search,execute,docs,whoami" ] \
+  && [ "$(grep -c 'logins\.add(' services/cloudflare-mcp/src/main.ts)" = 1 ] && grep -qF 'logins.add(await signIn.finish(state, code))' services/cloudflare-mcp/src/main.ts \
+  && [ "$(grep -rc 'tokens\.replace(' services/cloudflare-mcp/src | awk -F: '{ n += $2 } END { print n }')" = 1 ] \
   && pass "cloudflare-mcp asks for Cloudflare's read scopes only and refuses a sign-in with more (services/cloudflare-mcp/src/policy.ts)" || fail "cloudflare-mcp: scopes, the sign-in check or the tool list changed"
 # Buildkite (D-82): the read-only endpoint and the read scope only, a sign-in granted more is refused, and no tool
 # that changes anything or hands out a token, a job's environment or a secret.

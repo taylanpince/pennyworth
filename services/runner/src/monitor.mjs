@@ -65,7 +65,7 @@ export const modelUnavailable = (log) => /model_not_found|model_not_in_accessibl
 export function monitorPrompt({ user, window, context, gcp, aws, grafana, cloudflare, incidentio, secondLook }) {
   const sources = [
     cloudflare
-      ? "- **Cloudflare** (the cloudflare MCP tools, read-only): firewall events, WAF and rate-limit hits, HTTP request analytics by path, host, ASN, country and user agent (the GraphQL Analytics API through `execute`; `search` finds endpoints). List accounts first and pass `account_id`."
+      ? "- **Cloudflare** (the cloudflare MCP tools, read-only): firewall events, WAF and rate-limit hits, HTTP request analytics by path, host, ASN, country and user agent (the GraphQL Analytics API through `execute`; `search` finds endpoints). List accounts first (`GET /accounts` with no `account_id`: each Cloudflare login answers under its own name, Polygon's among them) and pass `account_id` on every call: it also picks the login that reaches it. Check every account with zones, not just the first."
       : "- **Cloudflare isn't connected** this run: report it as a failed source.",
     grafana ? "- **Grafana** (the grafana MCP tools): Loki logs and Prometheus metrics. Find the datasource first; prefer stats and patterns over raw lines." : "- **Grafana isn't connected** this run: report it as a failed source.",
     gcp?.state === "ok"

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-109) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-110) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -42,8 +42,9 @@ host "pennyworth" (atlas, a PC at home since D-97, Ubuntu 26.04 + Nix, user tayl
     │                        board sign-in (D-48)
     ├── clickhouse-mcp       proxy to ClickHouse Cloud's hosted MCP: service/schema reads and checked SELECTs only, for Engineer jobs
     │                        on 127.0.0.1:3127 and the Assistant; board sign-in (D-57)
-    ├── cloudflare-mcp       proxy to Cloudflare's API MCP (Code Mode: search, execute), signed in with read scopes only, for Engineer jobs
-    │                        on 127.0.0.1:3128 and the Assistant; board sign-in (D-64)
+    ├── cloudflare-mcp       proxy to Cloudflare's API MCP (Code Mode: search, execute), one sign-in per Cloudflare login (Sequence's,
+    │                        Polygon's Okta SSO), routed by account_id, each with read scopes only, for Engineer jobs on 127.0.0.1:3128,
+    │                        the attack monitor and the Assistant; Settings sign-in (D-64, D-110)
     ├── jira-mcp             proxy to Atlassian's Rovo MCP, one sign-in per Atlassian account (Polygon's, a client's own), routed by site: Jira and
     │                        Confluence reads; Jira create/edit/comment/transition/link for the Assistant on the user's word; never deletes;
     │                        reads only on 127.0.0.1:3129/mcp/read, with their own token, for Engineer jobs; Settings sign-in (D-69)
@@ -353,10 +354,11 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **The server's sign-ins run in the runner, driven from Settings (D-66).** `services/runner/src/signins.mjs` has a driver per tool. Only a link, a one-time code and a prompt go back to the board (by pattern, then a strict schema); never relay a tool's raw output. **Check what a login does to the current sign-in before running it against real files:** `codex login` deletes it as it starts, so Codex signs in to a fresh home and copies `auth.json` over on success (two cancelled tests logged out every Paperclip agent on 2026-11-16). Killing `docker compose exec` leaves the process running in the container; stop it there.
 - **The board loses the laptop's report on restart** (it's in memory) and asks the runner for a check on the first Settings view; the runner answers through its activity report within 30 seconds. Tests set `PENNYWORTH_CONNECTION_CHECKS=off` so the flow test makes no outside calls.
 
-### Cloudflare (D-64)
+### Cloudflare (D-64, D-110)
 
 - **The scopes are the boundary, not the tools.** Cloudflare's API MCP server is Code Mode: `execute` runs any JavaScript against the whole API, so there is no read-only tool list to keep. The sign-in asks for Cloudflare's read scopes only (`READ_SCOPE` in `services/cloudflare-mcp/src/policy.ts`, from the server's own `scopes_supported`), and a sign-in granted anything more is refused. Never add a write, `run`, `purge`, `edit` or `admin` scope, and never sign it in with an API token instead: the token's permissions would be the only check.
-- **The sign-in is for every account the user can see.** With several accounts, a call needs its `account_id`: the prompts say to list accounts first.
+- **A login reaches every account its user belongs to; a second login is for a second identity (D-110).** Polygon's Cloudflare signs in through its Okta SSO, so it's a login of its own next to Sequence's. `src/logins.ts` keeps one token per login in `/state/logins/<id>.json`, with its accounts (`GET /accounts`, refreshed on each connect) beside it. `execute` goes to the login reaching its `account_id`; without one, to every login, answers joined; `search` and `docs` to any. Route in code, never by prompt. The same Cloudflare user (whoami's id) signing in again replaces its login; anyone else adds one. Every login goes through the same read-scope check: never let a login skip `writeScopes`.
+- **Adding a login means signing in as someone else:** Cloudflare reuses the browser's dashboard session, so the user signs out of Cloudflare first or finishes the sign-in in a private window (the paste flow, D-92).
 - **The authorize URL is long** (about 4,400 characters with 200 scopes). Cloudflare takes it; if a future scope list makes it fail, narrow by product, not by dropping the refusal check.
 
 ### Buildkite (D-82)

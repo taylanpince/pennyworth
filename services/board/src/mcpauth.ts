@@ -8,7 +8,7 @@ export interface McpAuthStatus {
   detail?: string;
   /** Who the sign-in is for, when the proxy knows (Cloudflare's email, Grafana's stack). */
   account?: string;
-  /** A proxy with several sign-ins (jira-mcp, D-69): each one, by the proxy's id for it; `state` is the worst. */
+  /** A proxy with several sign-ins (jira-mcp, D-69; cloudflare-mcp's logins): each one, by the proxy's id for it; `state` is the worst. */
   accounts?: { id: string; label: string; state: "ok" | "expired" | "unknown"; since: string; detail?: string }[];
 }
 
@@ -97,7 +97,7 @@ export class ClickHouseAuth extends McpAuth {
   }
 }
 
-/** Cloudflare, for the runner's Engineer jobs and the Assistant (D-64, read scopes only). */
+/** Cloudflare on every login the user adds, for the runner's Engineer jobs, the attack monitor and the Assistant (D-64, read scopes only). */
 export class CloudflareAuth extends McpAuth {
   constructor(baseUrl: string, token: string, log?: Logger, fetchImpl?: typeof fetch) {
     super("Cloudflare", "cloudflare-mcp", baseUrl, token, log, fetchImpl);

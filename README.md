@@ -41,7 +41,7 @@ host (Linux, systemd user services)
     ├── github-mcp             GitHub issues and pull requests with your gh token: read; comment or open issues when you ask
     ├── grafana-mcp            proxy to Grafana Cloud's MCP server, read/query scopes only, for Engineer jobs (127.0.0.1:3124)
     ├── clickhouse-mcp         proxy to ClickHouse Cloud's MCP server, checked SELECT queries only, for Engineer jobs (127.0.0.1:3127) and the Assistant
-    ├── cloudflare-mcp         proxy to Cloudflare's API MCP server, read scopes only, for Engineer jobs (127.0.0.1:3128) and the Assistant
+    ├── cloudflare-mcp         proxy to Cloudflare's API MCP server, one sign-in per Cloudflare login, read scopes only, for Engineer jobs (127.0.0.1:3128) and the Assistant
     ├── jira-mcp               proxy to Atlassian's Rovo MCP server on every Atlassian account you add: Jira and Confluence reads, Jira writes for the Assistant (reads for Engineer jobs on 127.0.0.1:3129)
     ├── ashby-mcp              proxy to Ashby's MCP server: candidates and job applications for the Assistant and the Writer, notes on candidates when you ask (reads for Engineer jobs on 127.0.0.1:3131)
     ├── buildkite-mcp          proxy to Buildkite's MCP server (read-only endpoint, read scope only), for Engineer jobs (127.0.0.1:3130) and the Assistant

@@ -246,11 +246,17 @@ function MonitorSettings({ pushover, card }: { pushover?: Connection; card: (c: 
   );
 }
 
-/** Sign one Jira account out (D-69), after asking: its sites stop working for every agent. */
+/** What stops when an account goes, per proxy that holds several. */
+const REMOVE_WARNING: Record<string, string> = {
+  jira: "Alfred, Ursula and the Engineers stop reaching its sites until you add it again.",
+  cloudflare: "Alfred, the Engineers and the attack monitor stop reaching its Cloudflare accounts until you add it again.",
+};
+
+/** Sign one Jira account (D-69) or Cloudflare login out, after asking: what it reached stops working for every agent. */
 async function removeAccount(c: Connection, id: string, label: string, onChange: () => void) {
-  if (c.id !== "jira" || !confirm(`Remove ${label}? Alfred, Ursula and the Engineers stop reaching its sites until you add it again.`)) return;
+  if ((c.id !== "jira" && c.id !== "cloudflare") || !confirm(`Remove ${label}? ${REMOVE_WARNING[c.id]}`)) return;
   try {
-    await api.removeJiraAccount(id);
+    await api.removeAccount(c.id, id);
   } catch (err) {
     alert(`Couldn't remove it: ${(err as Error).message}`);
   }

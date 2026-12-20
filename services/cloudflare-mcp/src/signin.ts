@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readScopes, writeScopes } from "./policy.js";
-import type { TokenStore } from "./tokens.js";
+import type { StoredToken } from "./tokens.js";
 
 interface Metadata {
   authorization_endpoint: string;
@@ -24,7 +24,8 @@ export class SignInError extends Error {}
  * OAuth 2.1 with PKCE, the client registered dynamically once per redirect address and kept in
  * /state. Only the read scopes Cloudflare lists are requested (readScopes), and a sign-in that comes
  * back with anything more is refused. The browser comes back to the
- * board's loopback address, which hands the code to finish(). Only this service sees the tokens.
+ * board's loopback address, which hands the code to finish(). Only this service sees the tokens:
+ * finish() returns the new login's token, and src/logins.ts keeps it.
  */
 export class SignIn {
   private readonly pending = new Map<string, { verifier: string; redirectUri: string; meta: Metadata; client: RegisteredClient; expires: number }>();
@@ -32,7 +33,6 @@ export class SignIn {
   constructor(
     private readonly mcpUrl: string,
     private readonly clientPath: string,
-    private readonly tokens: TokenStore,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly ttlMs = 10 * 60_000,
   ) {}
@@ -113,7 +113,8 @@ export class SignIn {
     return { url: url.toString() };
   }
 
-  async finish(state: string, code: string): Promise<void> {
+  /** The new login's token; nothing is stored here. */
+  async finish(state: string, code: string): Promise<StoredToken> {
     const p = this.pending.get(state);
     this.pending.delete(state);
     if (!p || p.expires < Date.now()) throw new SignInError("this sign-in link expired or was already used; start again from the board");
@@ -126,7 +127,7 @@ export class SignIn {
     const writes = granted ? writeScopes(granted) : [];
     if (writes.length) throw new SignInError(`Cloudflare granted more than reads (${writes.slice(0, 5).join(", ")}), which Pennyworth never asks for; sign-in refused`);
     const expiresIn = Number(r.body.expires_in);
-    this.tokens.replace({
+    return {
       access_token: access,
       ...(typeof r.body.refresh_token === "string" ? { refresh_token: r.body.refresh_token } : {}),
       ...(Number.isFinite(expiresIn) && expiresIn > 0 ? { expires_at: Date.now() + expiresIn * 1000 } : {}),
@@ -135,6 +136,6 @@ export class SignIn {
       ...(p.client.client_secret ? { client_secret: p.client.client_secret } : {}),
       token_endpoint: p.meta.token_endpoint,
       resource: this.mcpUrl,
-    });
+    };
   }
 }
