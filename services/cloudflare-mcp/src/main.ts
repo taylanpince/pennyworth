@@ -18,6 +18,7 @@ import { type Connector, Logins, RouteError } from "./logins.js";
 import { SignIn, SignInError } from "./signin.js";
 import { CloudflareAuthError } from "./tokens.js";
 
+const started = new Date().toISOString();
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "cloudflare-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token", "code"] });
 const UPSTREAM = process.env.CLOUDFLARE_MCP_URL ? new URL(process.env.CLOUDFLARE_MCP_URL) : undefined;
 const port = Number(process.env.PORT ?? 8091);
@@ -73,7 +74,8 @@ function buildServer(): Server {
       return truncateResult(await logins.call(name, (req.params.arguments ?? {}) as Record<string, unknown>)) as never;
     } catch (err) {
       if (err instanceof RouteError) return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "cloudflare_account_unknown", detail: err.message }) }] };
-      const auth = err instanceof CloudflareAuthError || logins.statuses().some((s) => s.state === "expired");
+      // Logins.call names a failure on an expired login as one; another login's state says nothing about this call.
+      const auth = err instanceof CloudflareAuthError;
       log.warn({ tool: name, err: String(err).slice(0, 300) }, "Cloudflare tool failed");
       return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: auth ? "cloudflare_auth_unavailable" : "cloudflare_error", detail: String((err as Error).message).slice(0, 300) }) }] };
     }
@@ -87,8 +89,9 @@ function status() {
   const order = ["expired", "unknown", "ok"] as const;
   const state = !each.length ? "missing" : (order.find((s) => each.some((l) => l.state === s)) ?? "unknown");
   const worst = each.find((l) => l.state === state);
-  const since = worst?.since ?? new Date(0).toISOString();
-  return { state, since, ...(state === "expired" && worst?.detail ? { detail: `${worst.label}: ${worst.detail}` } : {}), accounts: each.map(({ id, label, state, since, detail }) => ({ id, label, state, since, ...(detail ? { detail } : {}) })) };
+  const since = worst?.since ?? started;
+  // No label in the top-level detail: /healthz is unauthenticated, and the label names the user and their accounts.
+  return { state, since, ...(state === "expired" && worst?.detail ? { detail: worst.detail } : {}), accounts: each.map(({ id, label, state, since, detail }) => ({ id, label, state, since, ...(detail ? { detail } : {}) })) };
 }
 
 function bearer(req: IncomingMessage, token: string | undefined, required: boolean): boolean {

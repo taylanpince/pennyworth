@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type CallResult, LIST_ACCOUNTS, Logins, parseAccounts, RouteError, type Upstream } from "../src/logins.js";
-import type { StoredToken } from "../src/tokens.js";
+import { CloudflareAuthError, type StoredToken, type TokenStore } from "../src/tokens.js";
 
 const SEQ = "a".repeat(32);
 const SEQ_DEMOS = "b".repeat(32);
@@ -28,6 +28,7 @@ function fake() {
         calls.push({ user, name, args });
         if (name === "whoami") return text({ id: u.id, email: u.email });
         if (name === "execute" && args.code === LIST_ACCOUNTS) return text(u.accounts);
+        if (args.code === "boom") throw new Error("Cloudflare API 500");
         return text(`${name} as ${user}`);
       },
       close: async () => undefined,
@@ -104,6 +105,32 @@ describe("several Cloudflare logins", () => {
     expect(readdirSync(dir).sort()).toEqual([`${first.id}.info.json`, `${first.id}.json`]);
     // One login left: everything goes there, whatever account it names.
     expect(logins.route("execute", { code: "x", account_id: POLYGON })).toHaveLength(1);
+  });
+
+  it("calls an API error an API error, even while another login is expired", async () => {
+    const logins = new Logins(join(tmp(), "logins"), fake().connector);
+    const seq = await logins.add(token("seq"));
+    const poly = await logins.add(token("poly"));
+    const store = (id: string) => (logins as unknown as { logins: Map<string, { tokens: TokenStore }> }).logins.get(id)!.tokens;
+    store(poly.id).mark("expired", "invalid_grant");
+    const err = await logins.call("execute", { code: "boom", account_id: SEQ }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(CloudflareAuthError);
+    // The same failure on the expired login itself is a sign-in problem.
+    store(seq.id).mark("expired", "invalid_grant");
+    await expect(logins.call("execute", { code: "boom", account_id: SEQ })).rejects.toBeInstanceOf(CloudflareAuthError);
+  });
+
+  it("adopts crash-safely: an info file left without its token is skipped, and the old sign-in adopted again", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "token.json"), JSON.stringify(token("seq")));
+    mkdirSync(join(dir, "logins"));
+    writeFileSync(join(dir, "logins", "deadbeef.info.json"), JSON.stringify({ id: "deadbeef", accounts: [], addedAt: "2026-12-20T00:00:00Z" }));
+    const logins = new Logins(join(dir, "logins"), fake().connector);
+    expect(logins.list()).toHaveLength(0);
+    logins.adopt(join(dir, "token.json"));
+    expect(logins.list()).toHaveLength(1);
+    expect(existsSync(join(dir, "token.json"))).toBe(false);
   });
 
   it("refuses to route with no login at all", () => {

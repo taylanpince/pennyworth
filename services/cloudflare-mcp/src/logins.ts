@@ -141,9 +141,11 @@ export class Logins {
   adopt(legacyPath: string): void {
     if (!existsSync(legacyPath) || this.logins.size) return;
     const id = randomBytes(4).toString("hex");
-    renameSync(legacyPath, this.tokenPath(id));
+    // Info first: a crash before the rename leaves an info file without a token, skipped on load, and token.json
+    // still there to adopt again. The other order would strand the token where nothing loads it.
     const info: LoginInfo = { id, accounts: [], addedAt: new Date().toISOString() };
     this.saveInfo(info);
+    renameSync(legacyPath, this.tokenPath(id));
     this.logins.set(id, new Login(info, new TokenStore(this.tokenPath(id), this.fetchImpl)));
     this.log?.info({ login: id }, "Cloudflare sign-in kept as the first login");
   }
@@ -256,7 +258,14 @@ export class Logins {
   /** Call a tool as the right login, or every login with the answers joined under each login's name. */
   async call(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<CallResult> {
     const targets = this.route(name, args);
-    if (targets.length === 1) return this.with(targets[0]!, (u) => u.call(name, args, timeoutMs));
+    if (targets.length === 1) {
+      const l = targets[0]!;
+      return this.with(l, (u) => u.call(name, args, timeoutMs)).catch((err) => {
+        // Name the failure by this login's own state: an expired login elsewhere must not turn an API error into "reconnect".
+        if (!(err instanceof CloudflareAuthError) && l.tokens.status().state === "expired") throw new CloudflareAuthError(String((err as Error)?.message ?? err));
+        throw err;
+      });
+    }
     const results = await Promise.all(
       targets.map((l) =>
         this.with(l, (u) => u.call(name, args, timeoutMs)).catch(
