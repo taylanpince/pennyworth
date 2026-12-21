@@ -181,6 +181,23 @@ function twinMarkers(m) {
   return [];
 }
 
+/** A pinned Slack message's own time, from `source:slack:pin:<channel>:<ts>`. */
+function pinnedAt(m) {
+  const r = /^source:slack:pin:[^:]+:([0-9]+(?:\.[0-9]+)?)$/.exec(m);
+  return r ? Number(r[1]) : undefined;
+}
+
+/**
+ * Whether a task found under another marker (the thread's ask, a twin) is the same item as a message
+ * pinned at `ts`: open, or closed after that message was written. Closing a thread's task answers what
+ * was in the thread then; a later reply the user pins is a new hand-off, not one they already closed.
+ */
+function coversPin(i, ts) {
+  if (ts === undefined || isOpen(i.status)) return true;
+  const closed = Date.parse(i.completedAt ?? i.cancelledAt ?? i.updatedAt ?? "");
+  return !Number.isFinite(closed) || closed / 1000 >= ts;
+}
+
 // The marker index: every task carrying a marker of one source (`source:slack`, `source:gmail`…), all
 // statuses, from one Paperclip request per source, kept for this bridge process (one agent run). Scouts
 // check hundreds of markers a run; one search per marker made thousands of requests and 429s. A source
@@ -245,23 +262,23 @@ async function indexedByMarker(marker) {
     .sort((a, b) => a.rank - b.rank || String(b.updatedAt).localeCompare(String(a.updatedAt)));
 }
 
-async function findByMarker(marker, statuses = OPEN_STATUSES) {
+async function findByMarker(marker, statuses = OPEN_STATUSES, accept = () => true) {
   if (!COMPANY) return undefined;
   const hits = await indexedByMarker(marker);
   if (hits) {
     const wanted = statuses.split(",");
-    return hits.find((i) => wanted.includes(i.status));
+    return hits.find((i) => wanted.includes(i.status) && accept(i));
   }
-  return searchByMarker(marker, statuses);
+  return searchByMarker(marker, statuses, accept);
 }
 
-async function searchByMarker(marker, statuses) {
+async function searchByMarker(marker, statuses, accept = () => true) {
   const token = marker.split(":").pop();
   const q = new URLSearchParams({ q: token.slice(0, 200), status: statuses, limit: "50", excludeRoutineExecutions: "true" });
   const list = await api("GET", `/api/companies/${encodeURIComponent(COMPANY)}/issues?${q}`);
   // A task merged into another (the board's merge) left its source there as merged-source.
   const needles = [`<!-- source:${marker} -->`, `<!-- merged-source:${marker} -->`];
-  const i = list.find((i) => needles.some((n) => String(i.description ?? "").includes(n)));
+  const i = list.find((i) => needles.some((n) => String(i.description ?? "").includes(n)) && accept(i));
   return i && { ...i, via: String(i.description).includes(needles[0]) ? "source" : "merged-source" };
 }
 
@@ -425,9 +442,11 @@ const TOOLS = {
       }
       // Idempotency keys expire after 7 days in Paperclip, so also look for an open task
       // (or, with dedupe_closed, a closed one) that already carries one of these markers.
+      // A pin's thread or twin task counts only if it covers the pinned message (coversPin).
       const statuses = dedupe_closed ? ALL_STATUSES : OPEN_STATUSES;
+      const ts = pinnedAt(m);
       for (const k of new Set(markers)) {
-        const existing = await findByMarker(k, statuses);
+        const existing = await findByMarker(k, statuses, k === m ? undefined : (i) => coversPin(i, ts));
         if (existing) return { ...brief(existing), deduplicated: true };
       }
       const body = {
@@ -448,36 +467,59 @@ const TOOLS = {
   },
   task_known: {
     description:
-      "Which of these markers already have a task, open or closed, in one call: check every candidate before reading its thread or calling task_create. Each answer is { marker, known: false } or { marker, known: true, issue, status, open, updatedAt, via }; via is \"source\" (the task's own marker), \"merged-source\" (a task the user merged into it) or \"related\" (the same Slack message as a pin or as an ask).",
+      "Which of these markers already have a task, open or closed, in one call: check every candidate before reading its thread or calling task_create. Each answer is { marker, known: false } or { marker, known: true, issue, status, open, updatedAt, via }; via is \"source\" (the task's own marker), \"merged-source\" (a task the user merged into it), \"related\" (the same Slack message as a pin or as an ask) or \"thread\" (a pinned reply's thread). Pinned Slack messages go in `pins`, with their thread when they're a reply, and are answered in `pins`: a thread task the user closed before the pinned message was written doesn't count.",
     inputSchema: {
       type: "object",
-      properties: { markers: { type: "array", items: { type: "string" }, description: "up to 300 markers, e.g. source:slack:<channel>:<ts>, source:slack:pin:<channel>:<ts>, source:gmail:label:<thread_id>" } },
-      required: ["markers"],
+      properties: {
+        markers: { type: "array", items: { type: "string" }, description: "up to 300 markers, e.g. source:slack:<channel>:<ts>, source:gmail:label:<thread_id>" },
+        pins: {
+          type: "array",
+          description: "pinned Slack messages (counted in the 300)",
+          items: {
+            type: "object",
+            properties: {
+              marker: { type: "string", description: "source:slack:pin:<channel>:<message ts>" },
+              thread: { type: "string", description: "source:slack:<channel>:<thread_ts>, when the message is a reply in a thread" },
+            },
+            required: ["marker"],
+            additionalProperties: false,
+          },
+        },
+      },
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    run: async ({ markers }) => {
+    run: async ({ markers = [], pins = [] }) => {
       if (!COMPANY) throw new Error("PAPERCLIP_COMPANY_ID not set");
       if (!Array.isArray(markers)) throw new Error("markers must be a list");
+      if (!Array.isArray(pins)) throw new Error("pins must be a list");
       const list = [...new Set(markers.map((m) => String(m).trim()))];
-      if (list.length > 300) throw new Error("at most 300 markers per call");
-      const bad = list.find((m) => !MARKER.test(m));
+      const pinList = pins.map((p) => ({ marker: String(p?.marker ?? "").trim(), thread: p?.thread === undefined ? undefined : String(p.thread).trim() }));
+      if (list.length + pinList.length > 300) throw new Error("at most 300 markers per call");
+      const bad = [...list, ...pinList.flatMap((p) => [p.marker, p.thread ?? "source:x"])].find((m) => !MARKER.test(m));
       if (bad !== undefined) throw new Error(`invalid marker: ${bad.slice(0, 80)}`);
-      const results = [];
-      for (const marker of list) {
+      const notPin = pinList.find((p) => pinnedAt(p.marker) === undefined);
+      if (notPin) throw new Error(`not a pinned Slack message: ${notPin.marker.slice(0, 80)}`);
+      const notThread = pinList.find((p) => p.thread !== undefined && !/^source:slack:[^:]+:[0-9]+(?:\.[0-9]+)?$/.test(p.thread));
+      if (notThread) throw new Error(`not a Slack thread: ${notThread.thread.slice(0, 80)}`);
+      const known = async (marker, thread) => {
+        const ts = pinnedAt(marker);
         let hit;
-        for (const k of [marker, ...twinMarkers(marker)]) {
-          const i = await findByMarker(k, ALL_STATUSES);
-          if (i && (!hit || (isOpen(i.status) && !isOpen(hit.i.status)))) hit = { i, via: k === marker ? (i.via ?? "source") : "related" };
+        for (const [k, via] of [[marker], ...twinMarkers(marker).map((t) => [t, "related"]), ...(thread ? [[thread, "thread"]] : [])]) {
+          const i = await findByMarker(k, ALL_STATUSES, via ? (i) => coversPin(i, ts) : undefined);
+          if (i && (!hit || (isOpen(i.status) && !isOpen(hit.i.status)))) hit = { i, via: via ?? i.via ?? "source" };
           if (hit && isOpen(hit.i.status)) break;
         }
-        results.push(
-          hit
-            ? { marker, known: true, issue: hit.i.identifier, status: hit.i.status, open: isOpen(hit.i.status), updatedAt: hit.i.updatedAt, via: hit.via }
-            : { marker, known: false },
-        );
-      }
-      return { results };
+        return hit
+          ? { marker, known: true, issue: hit.i.identifier, status: hit.i.status, open: isOpen(hit.i.status), updatedAt: hit.i.updatedAt, via: hit.via }
+          : { marker, known: false };
+      };
+      const results = [];
+      for (const marker of list) results.push(await known(marker));
+      if (!pinList.length) return { results };
+      const pinResults = [];
+      for (const p of pinList) pinResults.push(await known(p.marker, p.thread));
+      return { results, pins: pinResults };
     },
   },
   task_create_subtasks: {
