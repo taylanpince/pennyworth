@@ -161,8 +161,11 @@ fi
 
 # incident.io for the runner's jobs, the attack monitor and the Assistant (D-109), on loopback; listing tools signs in.
 # Not connected yet is a skip, not a failure: it waits for Connect in Settings. A lapsed sign-in (every 28 days) fails.
+# INCIDENTIO_MCP_URL set empty in .env (.env.example's opt-out) is a skip too: such an install may not run the container.
 inc_health="$(curl -s -m 10 http://127.0.0.1:3132/healthz 2>/dev/null)"
-if echo "$inc_health" | grep -q '"ok":true'; then
+if [ "${INCIDENTIO_MCP_URL-unset}" = "" ]; then
+  printf '  skip  incident.io (INCIDENTIO_MCP_URL set empty)\n'
+elif echo "$inc_health" | grep -q '"ok":true'; then
   inctoken="$(cat "${PENNYWORTH_SECRETS_DIR:-/nonexistent}/incidentio_mcp_token" 2>/dev/null)"
   check "incident.io (read tools)" sh -c "curl -fsS -m 30 -X POST http://127.0.0.1:3132/mcp -H 'Authorization: Bearer $inctoken' -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}' | grep -q incident_show"
 elif echo "$inc_health" | grep -qE '"state":"missing"|INCIDENTIO_MCP_URL not set'; then
