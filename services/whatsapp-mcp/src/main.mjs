@@ -4,6 +4,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
+  fetchLatestWaWebVersion,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import QRCode from "qrcode";
@@ -14,6 +15,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { Store } from "./store.mjs";
+import { clearSession, closed, currentVersion } from "./session.mjs";
 import { identities, ingest, react } from "./intake.mjs";
 process.umask(0o077);
 const dir = process.env.WHATSAPP_STATE_DIR || "/state";
@@ -35,11 +37,13 @@ let socket,
   starting,
   retry,
   qr = null,
+  problem = null,
   state = "disconnected",
   generation = 0;
 const status = () => ({
   state,
   qr,
+  problem,
   mode: allChats ? "attention" : "selected",
   taskEmoji,
   selected: store.chats().filter((c) => c.selected).length,
@@ -58,7 +62,10 @@ async function connect() {
     const { state: credentials, saveCreds } = await useMultiFileAuthState(
       `${dir}/session`,
     );
+    const version = await currentVersion(fetchLatestWaWebVersion);
+    if (current !== generation) return; // Disconnected meanwhile.
     const sock = makeWASocket({
+      ...version,
       auth: credentials,
       logger: log,
       markOnlineOnConnect: false,
@@ -73,17 +80,20 @@ async function connect() {
       if (u.qr) {
         qr = await QRCode.toDataURL(u.qr);
         state = "pairing";
+        problem = null;
       }
       if (u.connection === "open") {
         qr = null;
         state = "connected";
+        problem = null;
       }
       if (u.connection === "close") {
         socket = undefined;
         qr = null;
         const code = u.lastDisconnect?.error?.output?.statusCode;
-        state =
-          code === DisconnectReason.loggedOut ? "disconnected" : "reconnecting";
+        ({ state, problem } = closed(code));
+        console.error("WhatsApp connection closed:", code ?? "unknown");
+        if (code === DisconnectReason.loggedOut) clearSession(dir);
         if (state === "reconnecting") {
           clearTimeout(retry);
           retry = setTimeout(
@@ -228,8 +238,12 @@ const http = createServer(async (req, res) => {
         const previous = socket;
         socket = undefined;
         qr = null;
+        problem = null;
         state = "disconnected";
-        if (previous) await previous.logout();
+        if (previous) {
+          await previous.logout();
+          clearSession(dir);
+        }
         store.select([]);
         return send(200, status());
       }
