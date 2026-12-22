@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 type Status = {
   state: string;
   qr: string | null;
+  problem?: string | null;
   selected: number;
   mode?: "selected" | "attention";
   taskEmoji?: string;
@@ -103,6 +104,7 @@ export function WhatsAppPanel() {
             )}
           </p>
           {error && <p role="alert">{error}</p>}
+          {!error && status.problem && <p role="status">{status.problem}</p>}
           {status?.state !== "connected" && (
             <button
               className="btn primary"
