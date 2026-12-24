@@ -2,7 +2,7 @@
 // docs/design/conversational-engineers.md). The agent can't read it until its run ends, so a short
 // no-tools call decides: stop the work, answer a progress question from what the work shows, or keep
 // the comment for the agent's next turn. It can only ever stop work or say something; it starts nothing.
-import { askCodex } from "./intake.mjs";
+import { askModel } from "./intake.mjs";
 
 export const BUSY_SCHEMA = {
   type: "object",
@@ -29,7 +29,7 @@ ${fenced("COMMENT", comment, 3000)}`;
 }
 
 /** { decision, answer } for a comment that arrived while the task is busy. */
-export async function readBusy({ cfg, user, comment, activity, ask = askCodex }) {
+export async function readBusy({ cfg, user, comment, activity, ask = askModel }) {
   const raw = await ask(cfg, busyPrompt({ user, comment, activity }), BUSY_SCHEMA);
   const decision = ["stop", "answer", "later"].includes(raw?.decision) ? raw.decision : "later";
   const answer = decision === "answer" ? String(raw?.answer ?? "").trim().slice(0, 2000) : "";

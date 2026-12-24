@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-110) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-111) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -74,7 +74,7 @@ services/cli                 penny: the board's API from any machine, for the us
 services/paperclip-tasks-mcp  stdio MCP bridge (mounted into paperclip) for task updates by agents
 ```
 
-Paperclip agents (all `codex_local`), defined in `config/paperclip.yaml`. The ones you assign have a persona on the board (D-45): name, one-line voice and portrait.
+Paperclip agents (all `codex_local` unless an install moves them to `claude_local`, D-111), defined in `config/paperclip.yaml`. The ones you assign have a persona on the board (D-45): name, one-line voice and portrait.
 
 
 | Agent | Purpose |
@@ -220,6 +220,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
   - Codex needs `--skip-git-repo-check`, because run workspaces aren't git repos.
   - Its bubblewrap sandbox can't create namespaces in the container, so shell commands fail closed. The shell, browser, apps and computer-use features are disabled on purpose. Web search is off too, except `cached` mode for the Assistant (D-19); never give an agent live web search alongside private-data tools.
   - Paperclip's codex default is `--dangerously-bypass-approvals-and-sandbox`; setup always sends `dangerouslyBypassApprovalsAndSandbox: false`.
+- **A woken agent can run on Claude Code (D-111):** `adapter: claude_local` with a `model` in `config/paperclip.yaml`; setup moves the existing agent over, keeping its id, tasks and routines. Its limits are fixed in `claudeAgentBody`: `--tools ""`, `--permission-mode dontAsk` with only the listed MCP tools allowed, `--strict-mcp-config`, no settings. Never add a built-in tool there: Claude's web search is live (D-19), so `web_search` is refused. It signs in once in the container (`claude auth login`, kept in `/paperclip/.claude`); never copy the runner's or the user's Claude login there, refresh tokens rotate. The runner's readings follow `intake.engine`: run the three evals before changing it.
 - **Agents and routines:**
   - `wakeOnDemand: false` makes an agent assignable but never woken (that's the Engineer).
   - A routine run creates a `todo` issue for the agent and wakes it.

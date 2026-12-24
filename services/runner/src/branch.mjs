@@ -3,7 +3,7 @@
 // Pennyworth (D-32). A short Codex call picks the name from the contributing guide, recent branch
 // names and the request; code checks it and falls back to <type>/<slug>. Branches from before this
 // (pennyworth/<task>) are renamed on their next run or push, unless already on GitHub.
-import { askCodex } from "./intake.mjs";
+import { askModel } from "./intake.mjs";
 import { leaksInternal } from "./describe.mjs";
 
 export const BRANCH_SCHEMA = {
@@ -96,7 +96,7 @@ export function fallbackBranchName(subject) {
  * GitHub); a taken name gets -2, -3, … appended. `ask` answers the prompt (a Codex call by default).
  * Without commits yet, the fallback comes from `title` (the task's).
  */
-export async function chooseBranchName({ cfg, repo, base, defaultBranch, login, guidance, prs, request, messages, title = "", taken, ask = (prompt) => askCodex(cfg, prompt, BRANCH_SCHEMA) }) {
+export async function chooseBranchName({ cfg, repo, base, defaultBranch, login, guidance, prs, request, messages, title = "", taken, ask = (prompt) => askModel(cfg, prompt, BRANCH_SCHEMA) }) {
   const subject = messages.at(-1)?.split("\n")[0] || title;
   let name = "";
   let generated = false;

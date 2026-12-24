@@ -260,6 +260,13 @@ pass "ops-mcp exposes no delete/replace/arbitrary-write tools (see services/ops-
 grep -qF 'export const DRAFT_TOOL = "slack_send_message_draft";' services/slack-mcp/src/policy.ts && grep -qF 'export const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];' services/slack-mcp/src/policy.ts \
   && grep -qF 'upstreamArgs(name,' services/slack-mcp/src/main.ts && grep -qE '^const NEVER = /\(send\|post\|schedule' services/slack-mcp/src/policy.ts \
   && pass "slack-mcp exposes allowlisted read tools and the draft tool only; never send/react/edit tools (services/slack-mcp/src/policy.ts)" || fail "slack-mcp: write policy changed"
+# Woken agents on Claude Code (D-111): the limits are fixed in setup's code: no built-in tools, no settings or other MCP
+# servers, every tool not listed refused, and never the permission bypass or Claude's live web search.
+claude_body="$(sed -n '/^function claudeAgentBody(/,/^}/p' scripts/paperclip-setup.mjs)"
+echo "$claude_body" | grep -qF '"--tools", "",' && echo "$claude_body" | grep -qF '"--setting-sources", "",' && echo "$claude_body" | grep -qF '"--strict-mcp-config", "--mcp-config"' \
+  && echo "$claude_body" | grep -qF '"--permission-mode", "dontAsk",' && echo "$claude_body" | grep -qF 'dangerouslySkipPermissions: false,' \
+  && echo "$claude_body" | grep -qF 'if (a.web_search !== undefined) fail(' && ! echo "$claude_body" | grep -qE 'bypassPermissions|WebSearch|WebFetch|Bash' \
+  && pass "setup: Paperclip agents on Claude get no built-in tools, and only their listed MCP tools" || fail "setup: the limits on Paperclip agents on Claude changed"
 for a in config/paperclip.yaml config/paperclip.example.yaml; do
   [ -f "$a" ] || continue
   drafters="$(awk '/^  [a-z-]+:$/{agent=$1} /slack_send_message_draft/{print agent}' "$a" | sort -u | tr '\n' ' ')"

@@ -46,6 +46,10 @@ for k in sqlite_writable transcripts_readable vault_available vault_writable pap
 done
 
 check "codex logged in (ChatGPT)" dc exec -T -u node paperclip test -s /paperclip/.codex/auth.json
+# Only with a woken agent on Claude (D-111); the runner's roles sign in on their own.
+if node -e 'const yaml=require("./services/ops-mcp/node_modules/yaml"); const c=yaml.parse(require("node:fs").readFileSync("config/paperclip.yaml","utf8")); process.exit(Object.values(c.agents??{}).some((a)=>a.adapter==="claude_local"&&a.dispatch!=="runner")?0:1)' 2>/dev/null; then
+  check "claude logged in (Paperclip agents)" dc exec -T -u node paperclip test -s /paperclip/.claude/.credentials.json
+fi
 
 g_health="$(dc exec -T paperclip node -e "fetch('http://google-workspace-mcp:8081/healthz').then(r=>r.text()).then(console.log).catch(e=>{console.log(e.message);process.exit(1)})" 2>/dev/null)"
 if echo "$g_health" | grep -q '"ok":true'; then

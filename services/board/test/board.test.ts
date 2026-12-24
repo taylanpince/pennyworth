@@ -72,6 +72,16 @@ describe("assignees", () => {
     expect(() => paperclipUpdate(issue(), { assignee: ursula, engine: "claude" }, c)).toThrow(/runs on codex/);
   });
 
+  it("offers a woken crew member on Claude its own engine, models and effort (D-111)", () => {
+    const id = "00000000-0000-0000-0000-0000000000d5";
+    const julia = { id, name: "Concierge", status: "idle", adapterType: "claude_local", adapterConfig: { model: "claude-sonnet-5-6", effort: "medium" }, metadata: { setupKey: "pennyworth:concierge", persona: { name: "Julia", voice: "v", avatar: "julia" } } } as unknown as Agent;
+    const crew = assignees([agents[0]!, julia]);
+    expect(crew.find((a) => a.key === id)).toMatchObject({ kind: "agent", engine: "claude", engines: ["claude"], defaultModel: "claude-sonnet-5-6", defaultEffort: "medium", efforts: ["low", "medium", "high", "xhigh", "max"] });
+    const c = { me: "user-1", assignees: crew, labels: [] };
+    expect(paperclipUpdate(issue(), { assignee: id, model: "claude-opus-5-6", effort: "high" }, c).assigneeAdapterOverrides).toEqual({ adapterConfig: { model: "claude-opus-5-6", effort: "high" } });
+    expect(() => paperclipUpdate(issue(), { assignee: id, engine: "codex" }, c)).toThrow(/runs on claude/);
+  });
+
   it("picks the reviewer's two models, Kimi K3 and DeepSeek unless changed (D-80)", () => {
     const linusId = "00000000-0000-0000-0000-0000000000d2";
     const linusAgent = {

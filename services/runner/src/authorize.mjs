@@ -4,7 +4,7 @@
 // can't authorize a write. Exact "push" and "pr" commands are left out once publishing was attempted.
 // A command that stopped before any write remains available on the next turn, checked like any request.
 import { stripHidden } from "./commands.mjs";
-import { askCodex } from "./intake.mjs";
+import { askModel } from "./intake.mjs";
 
 export const AUTH_SCHEMA = {
   type: "object",
@@ -66,7 +66,7 @@ RECENT_COMMENTS_FROM_${user.toUpperCase()}>>>`;
  * { allowed, reason, how } for one write. `words` is { earlier, recent, lastReply }: the user's
  * comments before and after the agent's previous reply, and that reply. A failed call is a refusal.
  */
-export async function authorize({ cfg, user, action, targets, gapMinutes, words, ask = askCodex }) {
+export async function authorize({ cfg, user, action, targets, gapMinutes, words, ask = askModel }) {
   if (!words.recent.length) return { allowed: false, reason: `${user} hasn't said anything since your previous reply`, how: "none" };
   try {
     const raw = await ask(cfg, authorizePrompt({ user, action: describeAction(action, targets, { gapMinutes }), aws: action === "aws", pr: action === "approve" || action === "ready", ...words }), AUTH_SCHEMA);
