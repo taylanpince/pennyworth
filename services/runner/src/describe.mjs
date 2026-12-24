@@ -2,7 +2,7 @@
 // about how a change was made, so nothing about Pennyworth, Paperclip, task numbers, the agents or
 // this machine may appear in what we publish (PR #44 on zkevm-techdocs said "Draft opened by
 // Pennyworth for Paperclip task PEN-406"). A short Codex call writes it; code checks for leaks.
-import { askCodex } from "./intake.mjs";
+import { askModel } from "./intake.mjs";
 import { homedir } from "node:os";
 
 export const PR_SCHEMA = {
@@ -73,7 +73,7 @@ ${fence("REPORT", report, 4000)}`;
 export async function writePrDescription({ cfg, repo, base, request, messages, stat, diff, report, fallbackTitle, self = false }) {
   const fallback = { title: fallbackTitle, body: fallbackDescription(messages), generated: false };
   try {
-    const raw = await askCodex(cfg, describePrompt({ repo, base, request, messages, stat, diff, report }), PR_SCHEMA);
+    const raw = await askModel(cfg, describePrompt({ repo, base, request, messages, stat, diff, report }), PR_SCHEMA);
     const title = String(raw?.title ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
     const body = String(raw?.body ?? "").trim().slice(0, 20_000);
     if (!title || !body || leaksInternal(title, { self }) || leaksInternal(body, { self })) return { ...fallback, rejected: Boolean(title || body) };

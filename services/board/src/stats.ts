@@ -108,7 +108,8 @@ export function runFromApi(r: RawRun): RunRow {
     finishedAt: r.finishedAt ?? null,
     errorCode: str(r.errorCode, 60),
     error: err,
-    inputTokens: num(u.inputTokens),
+    // Codex's input count includes its cached tokens, Claude's leaves them out (D-111): stored as Codex's.
+    inputTokens: num(u.inputTokens) + (typeof u.model === "string" && u.model.startsWith("claude") ? num(u.cachedInputTokens) : 0),
     cachedInputTokens: num(u.cachedInputTokens),
     outputTokens: num(u.outputTokens),
     model: str(u.model),

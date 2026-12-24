@@ -1274,3 +1274,14 @@ Ubuntu's `bwrap-userns-restrict` AppArmor profile strips capabilities from Bubbl
 - **Prompts:** Alfred, the Engineers and Cliff list accounts with `GET /accounts` and no `account_id`, then pass it on every call; Cliff checks every account with zones.
 - **Trade-off:** Cloudflare's sign-in reuses the browser's dashboard session, so adding Polygon's login means signing out of Cloudflare first or using a private window. A call without `account_id` costs one request per login.
 - **Not changed:** read scopes are still the boundary (D-64), the MCP token, ports, mounts and who gets the server.
+
+## D-111: Paperclip's agents and the runner's readings can run on Claude Code
+
+- **Problem:** every woken agent, and the runner's short readings (the check on writes, comments during a run, PR descriptions), ran on Codex only. A personal install whose ChatGPT plan was downgraded ran out of quota: its scouts, the Assistant and the write checks all stopped, with no setting to move them.
+- **Decision:** the engine is a setting, Codex by default.
+  - **Woken agents:** `adapter: claude_local` and a `model`. Setup changes the existing agent's adapter in Paperclip, so its id, tasks and routines stay, and clears models picked for the old engine on its open tasks. Only woken agents move, and only between Codex and Claude.
+  - **The same limits, in code:** no built-in tools (`--tools ""`), no settings, hooks, plugins or claude.ai connectors, only the agent's MCP servers, and `dontAsk` with its listed tools allowed, which refuses every other call, reads included. Tokens are `${VAR}` references, never arguments. `verify-security.sh` checks these flags.
+  - **The readings:** `intake.engine: claude`, on the runner's own Claude sign-in, without tools or a saved session. Anything but a successful structured answer is an error, and a failed check refuses the write, as before.
+- **Trade-offs:** no web search on Claude: its search is live, and D-19 allows only a cached index next to private data. An unlisted tool of an allowed server is visible to the model, though refused. The container needs its own Claude sign-in, once, from a terminal.
+- **Evals on Claude (2026-12-24, example cases, 3 runs each):** `busy` and `intake` all as expected; `authorize` 28 of 30 on Sonnet 5.6 (low and medium), 27 on Opus 5.6 (low). Sonnet refuses an "ok" to a merge the agent had only announced, and allows "post the updated version" as a new version of an existing Primer document where the user wants to be asked. The prompt is unchanged; Codex stays the default.
+- **Not changed:** an install that sets neither key gets the same agents, arguments and readings as before.

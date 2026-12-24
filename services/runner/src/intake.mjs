@@ -1,4 +1,4 @@
-// Short no-tools Codex calls with a JSON schema for their answer (askCodex), used by the runner's
+// Short no-tools model calls with a JSON schema for their answer (askModel), used by the runner's
 // small readings: the go-ahead on sub-tasks (D-24), the check on an Engineer's GitHub writes
 // (authorize.mjs) and comments that arrive while a task is busy (busy.mjs). Also the model names a
 // request can use. The runner no longer reads requests for the agent: every comment goes to the
@@ -50,8 +50,61 @@ export function withParent(description, parent) {
   return [own, `The task this is part of (${parent.identifier}): ${parent.title}`, String(parent.description ?? "").trim()].filter(Boolean).join("\n\n");
 }
 
-/** One no-tools Codex call with a JSON schema for its answer; resolves with the parsed JSON. */
-export async function askCodex(cfg, prompt, schema) {
+/** One no-tools call with a JSON schema for its answer, on `intake.engine` (Codex unless set to claude, D-111). */
+export const askModel = (cfg, prompt, schema) => (cfg.intake?.engine === "claude" ? askClaude : askCodex)(cfg, prompt, schema);
+
+/** Claude Code's command for one such call: no tools, no MCP servers, no settings, nothing saved. */
+export function claudeAskArgs(cfg, schema) {
+  return [
+    "claude", "-p", "--output-format", "json", "--json-schema", JSON.stringify(schema),
+    "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "dontAsk", "--no-session-persistence",
+    "--model", cfg.intake?.model || "sonnet", "--effort", cfg.intake?.reasoning_effort ?? "low",
+  ];
+}
+
+/** The answer in Claude Code's result, or an error: never a guess, since a failed check has to refuse. */
+export function claudeAnswer(stdout) {
+  let result;
+  try { result = JSON.parse(stdout); } catch { throw new Error("Claude's answer wasn't JSON"); }
+  if (result?.is_error || result?.subtype !== "success") throw new Error(String(result?.result || result?.subtype || "Claude failed").slice(0, 200));
+  if (!result.structured_output || typeof result.structured_output !== "object") throw new Error("Claude gave no structured answer");
+  return result.structured_output;
+}
+
+async function askClaude(cfg, prompt, schema) {
+  const dir = mkdtempSync(join(tmpdir(), "pennyworth-intake-"));
+  try {
+    const argv = inDevshells(cfg.devshells.flake, [cfg.devshells.engine_shell], claudeAskArgs(cfg, schema));
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: cfg.claudeConfigDir, ENABLE_CLAUDEAI_MCP_SERVERS: "false", DISABLE_AUTOUPDATER: "1" };
+    // Only the runner's own sign-in, as for its jobs (engines.mjs).
+    delete env.ANTHROPIC_API_KEY;
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete env.SSH_AUTH_SOCK;
+    if (cfg.claudeAuth !== "login") env.CLAUDE_CODE_OAUTH_TOKEN = readFileSync(cfg.claudeTokenFile, "utf8").trim();
+    const stdout = await new Promise((resolve, reject) => {
+      const child = spawn(argv[0], argv.slice(1), { cwd: dir, env, stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (err = (err + d).slice(-2000)));
+      const timer = setTimeout(() => child.kill("SIGKILL"), (cfg.intake?.timeout_seconds ?? 180) * 1000);
+      child.on("error", (e) => { clearTimeout(timer); reject(e); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        // A failure's reason is in the JSON result, when there is one.
+        code === 0 || out.trim().startsWith("{") ? resolve(out) : reject(new Error(`intake exited with ${code}: ${err.trim().split("\n").pop() ?? ""}`));
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(prompt);
+    });
+    return claudeAnswer(stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The same on Codex. */
+async function askCodex(cfg, prompt, schema) {
   const dir = mkdtempSync(join(tmpdir(), "pennyworth-intake-"));
   try {
     writeFileSync(join(dir, "schema.json"), JSON.stringify(schema));
@@ -111,6 +164,6 @@ COMMENT>>>`;
 
 /** Is the newest comment on a parent task the go-ahead for its waiting sub-tasks? Rejects on failure. */
 export async function readApproval({ cfg, user, title, waiting, comment }) {
-  const raw = await askCodex(cfg, approvalPrompt({ user, title, waiting, comment }), APPROVAL_SCHEMA);
+  const raw = await askModel(cfg, approvalPrompt({ user, title, waiting, comment }), APPROVAL_SCHEMA);
   return ["start", "hold", "other"].includes(raw?.decision) ? raw.decision : "other";
 }

@@ -128,7 +128,8 @@ aws:
 
 # Reads plain-language requests (target repo, reference repos, mode, model) with a short Codex call.
 intake:
-  model: ""                           # empty = your Codex default
+  # engine: claude                    # run these readings on Claude Code, with the runner's Claude sign-in (default codex, D-111)
+  model: ""                           # empty = your Codex default (sonnet on claude)
   reasoning_effort: low
   timeout_seconds: 180
 

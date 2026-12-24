@@ -131,17 +131,20 @@ export function personaOf(agent: Agent): Persona | undefined {
 export function assignees(agents: Agent[]): Assignee[] {
   const live = agents.filter((a) => a.status !== "terminated");
   const out: Assignee[] = [{ key: "me", kind: "me", name: "You" }];
-  // Woken crew members (the Assistant, the Writer) run on Codex in Paperclip: the picker offers its models and effort.
+  // Woken crew members (the Assistant, the Writer) run in Paperclip on their adapter's engine, Codex or Claude (D-111):
+  // the picker offers its models and effort.
   const woken = (a: Agent, kind: "assistant" | "agent"): Assignee => {
     const model = typeof a.adapterConfig?.model === "string" ? a.adapterConfig.model : "";
-    const effort = typeof a.adapterConfig?.modelReasoningEffort === "string" ? a.adapterConfig.modelReasoningEffort : "";
+    const engine: Engine = a.adapterType === "claude_local" ? "claude" : "codex";
+    const set = a.adapterConfig?.[EFFORT_KEY[engine]!];
+    const effort = typeof set === "string" ? set : "";
     const role = roleOf(a);
-    return { key: a.id, kind, name: a.name, ...(role ? { role } : {}), engine: "codex", engines: ["codex"], adapterType: a.adapterType, ...(model ? { defaultModel: model } : {}), ...(effort ? { defaultEffort: effort } : {}), efforts: EFFORTS.codex, ...withPersona(a) };
+    return { key: a.id, kind, name: a.name, ...(role ? { role } : {}), engine, engines: [engine], adapterType: a.adapterType, ...(model ? { defaultModel: model } : {}), ...(effort ? { defaultEffort: effort } : {}), efforts: EFFORTS[engine], ...withPersona(a) };
   };
   const assistant = live.find((a) => a.metadata?.setupKey === "pennyworth:assistant");
   if (assistant) out.push(woken(assistant, "assistant"));
   // The supervisor (D-76) assigns the others; nobody assigns her.
-  for (const a of live) if (a !== assistant && !isRole(a) && personaOf(a) && a.adapterType === "codex_local" && a.metadata?.setupKey?.startsWith("pennyworth:") && a.metadata.setupKey !== "pennyworth:supervisor") out.push(woken(a, "agent"));
+  for (const a of live) if (a !== assistant && !isRole(a) && personaOf(a) && ["codex_local", "claude_local"].includes(a.adapterType) && a.metadata?.setupKey?.startsWith("pennyworth:") && a.metadata.setupKey !== "pennyworth:supervisor") out.push(woken(a, "agent"));
   const roles = live.filter((a) => isRole(a) && roleEngine(a));
   const rank = (a: Agent) => (ROLE_ORDER.includes(a.metadata?.setupKey ?? "") ? ROLE_ORDER.indexOf(a.metadata!.setupKey!) : ROLE_ORDER.length);
   roles.sort((a, b) => rank(a) - rank(b));

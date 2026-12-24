@@ -301,9 +301,67 @@ function runnerAgentBody(key, a, existing) {
   };
 }
 
+/** An agent Paperclip wakes: its identity and runtime are the same on either engine. */
+function wokenAgent(key, a, adapterType, adapterConfig) {
+  return {
+    name: a.name,
+    role: "general",
+    title: a.title ?? null,
+    adapterType,
+    adapterConfig,
+    runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0, wakeOnDemand: true, maxConcurrentRuns: 1 } },
+    metadata: { setupKey: `pennyworth:${key}`, ...persona(key, a), ...(roleOf(key, a) ? { role: { job: roleOf(key, a) } } : {}) },
+  };
+}
+
+/**
+ * A woken agent on Claude Code (D-111), with the limits codex_args gives the others: no built-in tools at all
+ * (no shell, files or web), no settings, hooks, plugins or claude.ai connectors, only its own MCP servers, and
+ * only the tools listed for it: "dontAsk" refuses every other call, reads included. Tokens stay in the
+ * environment (${VAR}), never in the arguments. These flags are fixed here, not in the config.
+ */
+function claudeAgentBody(key, a) {
+  const allowed = a.mcp_servers;
+  if (!Array.isArray(allowed)) fail(`agent ${key}: mcp_servers must list the MCP servers it may use`);
+  // Claude's web search is live; next to private data only Codex's cached index is allowed (D-19).
+  if (a.web_search !== undefined) fail(`agent ${key}: web_search is for codex_local agents only (Claude's is live, D-19)`);
+  if (a.reasoning_effort !== undefined && !["low", "medium", "high", "xhigh", "max"].includes(a.reasoning_effort)) fail(`agent ${key}: unknown effort ${a.reasoning_effort}`);
+  if (!a.model) fail(`agent ${key}: a claude_local agent needs a model`);
+  for (const n of Object.keys(a.enabled_tools ?? {})) if (!allowed.includes(n)) fail(`agent ${key}: enabled_tools for ${n}, which is not in its mcp_servers`);
+  const mcpServers = {};
+  const tools = [];
+  for (const n of allowed) {
+    const m = cfg.mcp_servers?.[n];
+    if (!m) fail(`agent ${key}: unknown MCP server ${n}`);
+    mcpServers[n] = m.url
+      ? { type: "http", url: m.url, ...(m.bearer_token_env_var ? { headers: { Authorization: `Bearer \${${m.bearer_token_env_var}}` } } : {}) }
+      : { type: "stdio", command: m.command, args: m.args ?? [], env: Object.fromEntries((m.env_vars ?? []).map((v) => [v, `\${${v}:-}`])) };
+    const listed = a.enabled_tools?.[n];
+    if (listed !== undefined && (!Array.isArray(listed) || listed.some((t) => !/^[A-Za-z0-9_-]+$/.test(t)))) fail(`agent ${key}: enabled_tools.${n} must be a list of tool names`);
+    if (listed) tools.push(...listed.map((t) => `mcp__${n}__${t}`));
+    else tools.push(`mcp__${n}`);
+  }
+  return wokenAgent(key, a, "claude_local", {
+    engine: "cli",
+    dangerouslySkipPermissions: false,
+    model: a.model,
+    ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
+    env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", MCP_TIMEOUT: "20000", MCP_TOOL_TIMEOUT: "300000" },
+    extraArgs: [
+      "--setting-sources", "",
+      "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers }),
+      "--tools", "",
+      "--permission-mode", "dontAsk",
+      ...(tools.length ? ["--allowedTools", tools.join(",")] : []),
+    ],
+    timeoutSec: a.timeout_sec ?? 1800,
+  });
+}
+
 function agentBody(key, a, existing) {
   if (a.dispatch === "runner") return runnerAgentBody(key, a, existing);
-  if (a.adapter !== "codex_local") fail(`agent ${key}: only codex_local agents receive Paperclip tool connections`);
+  if (a.adapter === "claude_local") return claudeAgentBody(key, a);
+  if (a.adapter !== "codex_local") fail(`agent ${key}: a woken agent runs on codex_local or claude_local`);
   const base = cfg.codex_args ?? ["--sandbox", "read-only"];
   if (!base.includes("--sandbox")) fail("codex_args must include --sandbox (never run agents without Codex's sandbox)");
   // Per-agent tool scoping: every MCP server in the shared Codex config is disabled
@@ -331,17 +389,7 @@ function agentBody(key, a, existing) {
   };
   if (a.model) adapterConfig.model = a.model;
   if (a.reasoning_effort) adapterConfig.modelReasoningEffort = a.reasoning_effort;
-  return {
-    name: a.name,
-    role: "general",
-    title: a.title ?? null,
-    adapterType: "codex_local",
-    adapterConfig,
-    // dispatch: runner → never woken by Paperclip (assignments and comments are handled by
-    // pennyworth-runner on the host instead).
-    runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0, wakeOnDemand: a.dispatch !== "runner", maxConcurrentRuns: 1 } },
-    metadata: { setupKey: `pennyworth:${key}`, ...persona(key, a), ...(roleOf(key, a) ? { role: { job: roleOf(key, a) } } : {}) },
-  };
+  return wokenAgent(key, a, "codex_local", adapterConfig);
 }
 
 const persona = (key, a) => {
@@ -374,6 +422,17 @@ async function keepEngineOfOpenTasks(companyId, agent, body) {
   if (kept) step(`Kept ${kept} open task(s) of ${agent.name} on ${before}`);
 }
 
+const WOKEN_ADAPTERS = ["codex_local", "claude_local"];
+
+/** Open tasks of a woken agent that changes engine (D-111): a model or effort picked for the old one would fail every run. */
+async function dropOldOverrides(companyId, agent) {
+  const q = new URLSearchParams({ assigneeAgentId: agent.id, status: "backlog,todo,in_progress,in_review,blocked", limit: "1000" });
+  const { json: open } = await api("GET", `/api/companies/${companyId}/issues?${q}`);
+  const picked = (open ?? []).filter((i) => i.assigneeAgentId === agent.id && i.assigneeAdapterOverrides?.adapterConfig);
+  for (const i of picked) await api("PATCH", `/api/issues/${i.id}`, { assigneeAgentId: agent.id, assigneeAdapterOverrides: null });
+  if (picked.length) step(`Cleared the old engine's model on ${picked.length} open task(s) of ${agent.name}`);
+}
+
 async function ensureAgents(companyId) {
   const { json: agents } = await api("GET", `/api/companies/${companyId}/agents`);
   const result = {};
@@ -383,15 +442,18 @@ async function ensureAgents(companyId) {
     const keys = [key, ...previousKeys(a)].map((k) => `pennyworth:${k}`);
     let agent = agents.find((x) => keys.includes(x.metadata?.setupKey) && x.status !== "terminated") ?? agents.find((x) => x.name === a.name && x.status !== "terminated");
     const body = agentBody(key, a, agent);
-    if (agent && agent.adapterType !== body.adapterType) fail(`agent ${a.name}: adapter is ${agent.adapterType} in Paperclip, ${body.adapterType} in the config`);
+    // Only a woken agent moves between engines, and only between these two (D-111); a runner role's adapter is a label.
+    const switching = agent && agent.adapterType !== body.adapterType;
+    if (switching && (a.dispatch === "runner" || agent.metadata?.runnerEngine || ![agent.adapterType, body.adapterType].every((t) => WOKEN_ADAPTERS.includes(t)))) fail(`agent ${a.name}: adapter is ${agent.adapterType} in Paperclip, ${body.adapterType} in the config`);
     if (!agent) {
       agent = (await api("POST", `/api/companies/${companyId}/agents`, { ...body, instructionsBundle: { entryFile: "AGENTS.md", files: { "AGENTS.md": instructions } } })).json;
       step(`Created agent ${a.name}`);
     } else {
       await keepEngineOfOpenTasks(companyId, agent, body);
-      await api("PATCH", `/api/agents/${agent.id}`, { name: body.name, title: body.title, adapterConfig: body.adapterConfig, runtimeConfig: body.runtimeConfig, metadata: body.metadata });
+      await api("PATCH", `/api/agents/${agent.id}`, { name: body.name, title: body.title, ...(switching ? { adapterType: body.adapterType } : {}), adapterConfig: body.adapterConfig, runtimeConfig: body.runtimeConfig, metadata: body.metadata });
       await api("PUT", `/api/agents/${agent.id}/instructions-bundle/file`, { path: "AGENTS.md", content: instructions });
-      step(`Updated agent ${a.name}`);
+      if (switching) await dropOldOverrides(companyId, agent);
+      step(`Updated agent ${a.name}${switching ? ` (${agent.adapterType} to ${body.adapterType})` : ""}`);
     }
     result[key] = agent;
   }
@@ -595,6 +657,10 @@ console.log("\nPaperclip is configured.");
 if (!codexAuth) {
   console.log("Next: log Codex in with your ChatGPT account (once):");
   console.log("  docker compose exec -it -u node paperclip codex -c 'cli_auth_credentials_store=\"file\"' login --device-auth");
+}
+if (Object.values(cfg.agents ?? {}).some((a) => a.adapter === "claude_local" && a.dispatch !== "runner") && !execFileSafe(["compose", "exec", "-T", "-u", "node", "paperclip", "test", "-s", "/paperclip/.claude/.credentials.json"])) {
+  console.log("Next: sign Claude in for the agents on claude_local (once):");
+  console.log("  docker compose exec -it -u node paperclip claude auth login --claudeai");
 }
 if (readSecret("google_oauth.json") === "{}" || !readSecret("google_oauth.json")) {
   console.log("Google Calendar/Drive is not connected yet: see README.md › Google.");

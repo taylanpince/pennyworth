@@ -94,6 +94,7 @@ export function loadConfig() {
     throw new Error(`AWS ${awsAuth} accounts require name, a quoted 12-digit id, region and read_role`);
   }
   if (anywhere && cfg.aws?.accounts?.some((a) => a.write_role) && !cfg.aws?.sso_start_url) throw new Error("aws write_role needs sso_start_url: Roles Anywhere gives read roles only");
+  if (!["codex", "claude"].includes(cfg.intake?.engine ?? "codex")) throw new Error("intake.engine must be codex or claude");
   return {
     ...cfg,
     sandbox: { ...cfg.sandbox, credential_isolation: isolation },
