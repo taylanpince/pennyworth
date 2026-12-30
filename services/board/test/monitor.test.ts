@@ -166,6 +166,15 @@ describe("the attack monitor's checks (D-107)", () => {
     expect(m.context().digest.split("\n").every((l) => !l.startsWith("## "))).toBe(true);
   });
 
+  it("lets the user correct an entry a check learned, and the next check reads the correction", () => {
+    const m = store();
+    const id = m.recordCheck(report(check({ learnings: [learning("signature", "Email-link sign-in is off: any success is an attack")] }))).learned.applied[0]!;
+    m.write({ id, kind: "signature", title: "Email-link sign-in: expected for existing users", body: "A sign-up success or a new provider is the signal.", severity: "high" });
+    expect(m.entry(id)).toMatchObject({ status: "active", title: "Email-link sign-in: expected for existing users", severity: "high" });
+    expect(m.context().digest).toContain("expected for existing users");
+    expect(m.context().digest).not.toContain("any success is an attack");
+  });
+
   it("won't edit an entry that doesn't exist into a new one", () => {
     expect(() => store().write({ id: "K-99", kind: "query", title: "t", body: "b" })).toThrow(KnowledgeNotFound);
   });
