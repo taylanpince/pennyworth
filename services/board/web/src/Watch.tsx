@@ -54,13 +54,16 @@ export function WatchView({ onPairing }: { onPairing: () => void }) {
     return () => clearInterval(poll);
   }, [load]);
 
-  async function act(fn: () => Promise<unknown>) {
+  /** Whether it worked: a failed edit stays open, with the board's reason above. */
+  async function act(fn: () => Promise<unknown>): Promise<boolean> {
     setBusy(true);
     try {
       await fn();
       await load();
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -175,7 +178,7 @@ export function WatchView({ onPairing }: { onPairing: () => void }) {
         <h3>What Cliff knows ({active.length})</h3>
         <p className="muted small">Each check gets the most useful of these. What makes detection stronger applies at once; anything that would make Cliff look away waits for you above.</p>
         {active.map((k) => (
-          <Knowledge key={k.id} k={k}>
+          <Knowledge key={k.id} k={k} onSave={(e) => act(() => api.editKnowledge(k.id, e))}>
             <button className="link-btn" disabled={busy} onClick={() => confirm(`Retire ${k.id}? Cliff stops seeing it.`) && void act(() => api.decideKnowledge(k.id, "retire"))}>
               Retire
             </button>
@@ -254,8 +257,52 @@ function CheckRow({ c, open, onToggle }: { c: MonitorCheck; open: boolean; onTog
   );
 }
 
-function Knowledge({ k, children }: { k: MonitorKnowledge; children: React.ReactNode }) {
+/** The kinds an entry can be (the board's KNOWLEDGE_KINDS); severity is for signatures and scenarios. */
+const KINDS = ["signature", "scenario", "query", "baseline", "source-note", "benign"];
+const SEVERITIES = ["low", "high", "critical"];
+type KnowledgeEdit = { kind: string; title: string; body: string; severity: string | null };
+
+/** An entry; with onSave, the user can correct it in place (an entry that has gone stale, say). */
+function Knowledge({ k, children, onSave }: { k: MonitorKnowledge; children: React.ReactNode; onSave?: (e: KnowledgeEdit) => Promise<boolean> }) {
   const [more, setMore] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<KnowledgeEdit>({ kind: k.kind, title: k.title, body: k.body, severity: k.severity });
+  const set = (patch: Partial<KnowledgeEdit>) => setDraft((d) => ({ ...d, ...patch }));
+  if (editing && onSave) {
+    const valid = draft.title.trim().length > 0 && draft.title.trim().length <= 100 && draft.body.trim().length > 0 && draft.body.trim().length <= 4000;
+    return (
+      <div className="watch-knowledge">
+        <p>
+          <code>{k.id}</code>{" "}
+          <select value={draft.kind} onChange={(e) => set({ kind: e.target.value })} aria-label="Kind">
+            {KINDS.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>{" "}
+          <select value={draft.severity ?? ""} onChange={(e) => set({ severity: e.target.value || null })} aria-label="Severity">
+            <option value="">no severity</option>
+            {SEVERITIES.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </p>
+        <input className="watch-knowledge-title" value={draft.title} maxLength={100} onChange={(e) => set({ title: e.target.value })} aria-label="Title" />
+        <textarea className="watch-knowledge-body" value={draft.body} rows={6} maxLength={4000} onChange={(e) => set({ body: e.target.value })} aria-label="Body" />
+        {draft.kind === "benign" && k.kind !== "benign" && <p className="small warn">Benign tells Cliff to look away from what it describes.</p>}
+        <p className="small watch-knowledge-foot">
+          <span className="muted">Saved as yours, and Cliff reads it from the next check.</span>
+          <span className="watch-actions">
+            <button className="btn" onClick={() => (setEditing(false), setDraft({ kind: k.kind, title: k.title, body: k.body, severity: k.severity }))}>
+              Cancel
+            </button>
+            <button className="btn primary" disabled={!valid} onClick={() => void onSave(draft).then((ok) => ok && setEditing(false))}>
+              Save
+            </button>
+          </span>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="watch-knowledge">
       <p>
@@ -268,7 +315,14 @@ function Knowledge({ k, children }: { k: MonitorKnowledge; children: React.React
         {k.body}
       </p>
       <p className="small muted watch-knowledge-foot">
-        {k.source === "user" ? "yours" : `from ${k.source.replace(/^check:/, "check ")}`} · {ago(k.createdAt)} <span className="watch-actions">{children}</span>
+        {k.source === "user" ? "yours" : `from ${k.source.replace(/^check:/, "check ")}`} · {ago(k.createdAt)} <span className="watch-actions">
+          {onSave && (
+            <button className="link-btn" onClick={() => (setDraft({ kind: k.kind, title: k.title, body: k.body, severity: k.severity }), setEditing(true))}>
+              Edit
+            </button>
+          )}
+          {children}
+        </span>
       </p>
     </div>
   );

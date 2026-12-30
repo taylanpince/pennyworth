@@ -105,6 +105,8 @@ export const api = {
   monitorChecks: (limit = 100) => call<{ checks: MonitorCheck[] }>("GET", `/api/monitor/checks?limit=${limit}`),
   monitorReport: (id: string) => call<{ report: string }>("GET", `/api/monitor/checks/${encodeURIComponent(id)}/report`),
   monitorKnowledge: () => call<{ knowledge: MonitorKnowledge[] }>("GET", "/api/monitor/knowledge"),
+  /** The user's own edit of an entry: active at once, whatever its kind (D-107). */
+  editKnowledge: (id: string, e: { kind: string; title: string; body: string; severity: string | null }) => call<MonitorKnowledge>("POST", `/api/monitor/knowledge/${encodeURIComponent(id)}`, e),
   decideKnowledge: (id: string, decision: "accept" | "reject" | "retire") => call<MonitorKnowledge>("POST", `/api/monitor/knowledge/${encodeURIComponent(id)}/decision`, { decision }),
   cancelSignIn: (provider: string) => call<{ session: SignInSession | null }>("POST", `/api/connections/signin/${provider}/cancel`, {}),
   telegramStart: (phone: string) => call<TelegramStep>("POST", "/api/telegram/start", { phone }),
