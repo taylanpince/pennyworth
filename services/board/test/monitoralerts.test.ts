@@ -201,6 +201,13 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect((await h.run(check("quiet", []), { probes })).alerts).toEqual([]);
   });
 
+  it("keeps the first look's finding when the second agrees it's an attack but names nothing (Linus's review)", async () => {
+    const h = harness();
+    const r = await h.run(check("attack", [finding()]), { second: check("attack", []) });
+    expect(r.opened).toHaveLength(1);
+    expect(r.alerts.map((a) => a.kind)).toEqual(["emergency"]);
+  });
+
   it("records a config entry the runner skipped as a failed probe, and alerts on it", async () => {
     const h = harness();
     const skipped = [{ name: "no threshold (skipped)", status: "failed" as const, error: "not run: the entry needs exactly one of above or below, a number", series: [] }];

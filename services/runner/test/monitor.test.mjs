@@ -381,6 +381,15 @@ describe("the monitor's probes: code's PromQL over each window (D-112)", () => {
     ]);
   });
 
+  it("never sends the board more than 20 probes, skipped entries included (Linus's review)", async () => {
+    const { deps, posts } = harness();
+    deps.cfg.monitor = { probes: [...Array.from({ length: 21 }, (_, i) => ({ ...drain, name: `p${i}` })), { ...drain, name: "typo", above: undefined }] };
+    deps.fetchImpl = async () => assert.fail("no token, no call");
+    await runCheck(deps);
+    assert.equal(posts[0].body.probes.length, 20);
+    assert.deepEqual(posts[0].body.probes.map((p) => p.name), Array.from({ length: 20 }, (_, i) => `p${i}`));
+  });
+
   it("gets the floored verdict back from the board and asks the second look on a breach", async () => {
     const { deps, runs, dir } = harness({ verdict: "quiet", second: "attack" });
     writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");

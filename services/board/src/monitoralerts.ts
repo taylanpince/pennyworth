@@ -86,10 +86,14 @@ export type Action =
  */
 export function plan({ check, incidents, now }: { check: CheckRow; incidents: Incident[]; now: number }): Action[] {
   const verdict = finalVerdict(check);
-  // The findings follow the verdict: when the second look answered, its findings are the check's. A breached
-  // probe floors a quiet check with no findings to notable, and the second look may be the one that names it.
-  const answered = check.second?.status === "done" && check.second.verdict ? check.second : null;
-  const findings = answered ? (answered.findings ?? []) : check.status === "done" ? (check.check?.findings ?? []) : [];
+  // Both looks' findings, the second's first, one per fingerprint. A breached probe floors a quiet check with
+  // no findings to notable, and the second look may be the one that names it; or it agrees it's an attack and
+  // names nothing, and the first look's finding still stands. Only the verdict decides whether one opens.
+  const answered = check.second?.status === "done" && check.second.verdict ? (check.second.findings ?? []) : [];
+  const first = check.status === "done" ? (check.check?.findings ?? []) : [];
+  const byFp = new Map<string, Finding>();
+  for (const f of [...answered, ...first]) if (!byFp.has(fingerprint(f))) byFp.set(fingerprint(f), f);
+  const findings = [...byFp.values()];
   const matched = new Map<string, { incident: Incident; findings: Finding[] }>();
   const opened = new Map<string, { finding: Finding; related: Finding[]; actors: Set<string> }>();
   // Strongest first, so a campaign's task is named after its worst finding.

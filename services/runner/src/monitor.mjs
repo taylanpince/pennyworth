@@ -274,7 +274,8 @@ export async function runCheck(deps, m = monitorConfig(deps.cfg.monitor)) {
   // The probes are code's: they run whatever Cliff does, and the board floors the verdict on a breach.
   // A skipped entry goes to the board as a failed probe too, so a config typo is a blind-spot alert, not a log line.
   for (const s of m.probes.skipped) log("monitor probe skipped", s);
-  const probes = [...(await runProbes(deps, m.probes.list, window)), ...m.probes.skipped.map(skippedProbe)];
+  // The board takes at most MAX_PROBES; the ones that run come first, and a skipped entry past the cap stays in the log.
+  const probes = [...(await runProbes(deps, m.probes.list, window)), ...m.probes.skipped.map(skippedProbe)].slice(0, MAX_PROBES);
   const probeText = probesText(m.probes.list, probes);
   let model = deps.modelState?.unavailable === m.model ? m.fallbackModel : m.model;
   const first = await runCliff(deps, { id, window, context, probes: probeText, engine: { kind: m.engine, model: m.engine === "codex" ? model : undefined, effort: m.effort } }, m);
