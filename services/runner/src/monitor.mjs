@@ -111,6 +111,9 @@ export function worstSeries(text, probe) {
   return out.sort((a, b) => (worse(a.value, b.value) ? -1 : worse(b.value, a.value) ? 1 : 0));
 }
 
+/** A config entry that didn't parse, as the board records it: failed, never run, named apart from a valid one. */
+export const skippedProbe = (s) => ({ name: `${oneLine(s.name).slice(0, 50)} (skipped)`, status: "failed", error: `not run: the entry needs ${s.why}`.slice(0, 300), series: [] });
+
 /** Whether a value crosses the probe's threshold. */
 export const crosses = (probe, value) => (probe.above !== undefined ? value > probe.above : value < probe.below);
 
@@ -147,7 +150,7 @@ export function probesText(probes, results) {
   return results
     .map((r) => {
       const p = probes.find((q) => q.name === r.name);
-      const limit = r.above !== undefined ? `above ${r.above}` : `below ${r.below}`;
+      const limit = r.above !== undefined ? `above ${r.above}` : r.below !== undefined ? `below ${r.below}` : "not run";
       const head = `- ${oneLine(r.name)}${p?.what ? ` (${p.what})` : ""}, breach ${limit}: ${r.status === "failed" ? `FAILED: ${oneLine(r.error)}` : r.series.some((s) => crosses(r, s.value)) ? "BREACHED" : r.series.length ? "within" : "no data"}`;
       const series = r.series.map((s) => `  - ${s.labels}: ${Number(s.value.toPrecision(4))} at ${s.at}${crosses(r, s.value) ? " (over the line)" : ""}`);
       return [head, ...series, ...(p ? [`  - query (${p.datasource}): ${oneLine(p.expr)}`] : [])].join("\n");
@@ -269,8 +272,9 @@ export async function runCheck(deps, m = monitorConfig(deps.cfg.monitor)) {
   const window = checkWindow(context.lastWindowTo, now, m.intervalMinutes);
   const id = newCheckId(now);
   // The probes are code's: they run whatever Cliff does, and the board floors the verdict on a breach.
+  // A skipped entry goes to the board as a failed probe too, so a config typo is a blind-spot alert, not a log line.
   for (const s of m.probes.skipped) log("monitor probe skipped", s);
-  const probes = await runProbes(deps, m.probes.list, window);
+  const probes = [...(await runProbes(deps, m.probes.list, window)), ...m.probes.skipped.map(skippedProbe)];
   const probeText = probesText(m.probes.list, probes);
   let model = deps.modelState?.unavailable === m.model ? m.fallbackModel : m.model;
   const first = await runCliff(deps, { id, window, context, probes: probeText, engine: { kind: m.engine, model: m.engine === "codex" ? model : undefined, effort: m.effort } }, m);

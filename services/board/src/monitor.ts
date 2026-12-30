@@ -96,7 +96,8 @@ export const ProbeSchema = z
       .default([]),
   })
   .strict()
-  .refine((p) => (p.above === undefined) !== (p.below === undefined), "a probe has exactly one of above or below");
+  // A config entry the runner skipped arrives failed with neither: it never ran, and counts as blind.
+  .refine((p) => (p.above === undefined) !== (p.below === undefined) || (p.status === "failed" && p.above === undefined && p.below === undefined), "a probe has exactly one of above or below");
 export type Probe = z.infer<typeof ProbeSchema>;
 
 /** Whether a probe crossed its threshold in the window. */

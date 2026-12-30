@@ -208,7 +208,7 @@ function CheckRow({ c, open, onToggle }: { c: MonitorCheck; open: boolean; onTog
             <ul className="small watch-probes">
               {c.probes.map((p) => (
                 <li key={p.name} className={p.breached ? "breached" : undefined}>
-                  <b>{p.name}</b> ({p.above !== undefined ? `above ${p.above}` : `below ${p.below}`}): {p.status === "failed" ? `failed${p.error ? `: ${p.error}` : ""}` : p.breached ? "breached" : "within"}
+                  <b>{p.name}</b> ({p.above !== undefined ? `above ${p.above}` : p.below !== undefined ? `below ${p.below}` : "not run"}): {p.status === "failed" ? `failed${p.error ? `: ${p.error}` : ""}` : p.breached ? "breached" : "within"}
                   {p.series.length > 0 && ` · ${p.series.map((x) => `${x.labels} ${Number(x.value.toPrecision(4))}`).join("; ")}`}
                 </li>
               ))}

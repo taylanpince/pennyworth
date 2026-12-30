@@ -17,6 +17,9 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
   const posts = [];
   const runs = [];
   const registered = [];
+  // The board's floor (D-112), as the real route applies it: a breached probe makes a check at least notable.
+  let lastProbes = [];
+  const floor = (v, probes) => (probes.some((p) => p.status === "ok" && p.series.some((s) => (p.above !== undefined ? s.value > p.above : s.value < p.below))) && (v === null || v === "quiet") ? "notable" : v);
   const board = {
     get: async (path) => {
       assert.equal(path, "/internal/runner/monitor/context");
@@ -25,10 +28,11 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
     post: async (path, body) => {
       if (path === "/internal/runner/monitor/sweep") return { alerts: [], settled: [] };
       posts.push({ path, body });
-      if (path.endsWith("/second")) return { id: "x", second: { verdict: body.check?.verdict ?? null, status: body.status } };
+      if (path.endsWith("/second")) return { id: "x", second: { verdict: floor(body.check?.verdict ?? null, lastProbes), status: body.status } };
       if (path.endsWith("/settle")) return { alerts, opened: alerts.map((a) => a.identifier).filter(Boolean), updated: [] };
       if (path.endsWith("/receipt") || path.endsWith("/sent")) return { ok: true };
-      return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: body.check?.verdict ?? null, learned: { applied: [], proposed: [], dropped: 0 } };
+      lastProbes = body.probes ?? [];
+      return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: floor(body.check?.verdict ?? null, lastProbes), learned: { applied: [], proposed: [], dropped: 0 } };
     },
   };
   const runAgent = async (job) => {
@@ -364,6 +368,33 @@ describe("the monitor's probes: code's PromQL over each window (D-112)", () => {
     await runCheck(deps);
     assert.deepEqual(posts[0].body.probes, [{ name: drain.name, above: 0.01, status: "failed", error: "no data: the query matched no series in the window", series: [] }]);
     assert.match(runs[0].prompt, /FAILED: no data/);
+  });
+
+  it("sends a skipped entry to the board as a failed probe, so a config typo is a blind spot (Linus's review)", async () => {
+    const { deps, posts } = harness();
+    deps.cfg.monitor = { probes: [drain, { ...drain, name: "no threshold", above: undefined }] };
+    deps.fetchImpl = async () => assert.fail("no token, no call");
+    await runCheck(deps);
+    assert.deepEqual(posts[0].body.probes, [
+      { name: drain.name, above: 0.01, status: "failed", error: "Grafana isn't connected", series: [] },
+      { name: "no threshold (skipped)", status: "failed", error: "not run: the entry needs exactly one of above or below, a number", series: [] },
+    ]);
+  });
+
+  it("gets the floored verdict back from the board and asks the second look on a breach", async () => {
+    const { deps, runs, dir } = harness({ verdict: "quiet", second: "attack" });
+    writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");
+    deps.cfg.grafanaTokenFile = join(dir, "grafana_mcp_token");
+    deps.cfg.grafanaMcpUrl = "http://127.0.0.1:3124/mcp";
+    deps.cfg.monitor = { probes: [drain] };
+    deps.fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ data: [{ metric: { app: "relayer-polygon" }, values: [[1798626600, "0.358"]] }] }) }] } });
+    };
+    await runCheck(deps);
+    assert.equal(runs.length, 2, "Cliff said quiet, the breach made it notable, so the second look ran");
+    assert.match(runs[1].prompt, /A second look/);
   });
 
   it("reports every probe failed when Grafana isn't connected, and runs Cliff anyway", async () => {
