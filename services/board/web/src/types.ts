@@ -526,6 +526,8 @@ export interface MonitorCheck {
   model: string | null;
   second: { engine: string; model: string | null; status: string; verdict: "quiet" | "notable" | "attack" | null; summary: string | null; error: string | null } | null;
   learned: { applied: string[]; proposed: string[]; dropped: number };
+  /** The runner's probes over the window (D-112): a breached one makes the check at least notable. */
+  probes: { name: string; above?: number; below?: number; status: "ok" | "failed"; error?: string; series: { labels: string; value: number; at: string }[]; breached: boolean }[];
 }
 
 /** What Cliff has learned (services/board/src/monitor.ts KnowledgeEntry). */

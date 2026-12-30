@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import { RUNNER_MARKER } from "./board.js";
-import { clean, type Check, type CheckRow, type Incident, type MonitorStore } from "./monitor.js";
+import { clean, probeBlind, type Check, type CheckRow, type Incident, type MonitorStore } from "./monitor.js";
 import type { Issue, Paperclip } from "./paperclip.js";
 import type { Store } from "./store.js";
 
@@ -86,7 +86,14 @@ export type Action =
  */
 export function plan({ check, incidents, now }: { check: CheckRow; incidents: Incident[]; now: number }): Action[] {
   const verdict = finalVerdict(check);
-  const findings = check.status === "done" ? (check.check?.findings ?? []) : [];
+  // Both looks' findings, the second's first, one per fingerprint. A breached probe floors a quiet check with
+  // no findings to notable, and the second look may be the one that names it; or it agrees it's an attack and
+  // names nothing, and the first look's finding still stands. Only the verdict decides whether one opens.
+  const answered = check.second?.status === "done" && check.second.verdict ? (check.second.findings ?? []) : [];
+  const first = check.status === "done" ? (check.check?.findings ?? []) : [];
+  const byFp = new Map<string, Finding>();
+  for (const f of [...answered, ...first]) if (!byFp.has(fingerprint(f))) byFp.set(fingerprint(f), f);
+  const findings = [...byFp.values()];
   const matched = new Map<string, { incident: Incident; findings: Finding[] }>();
   const opened = new Map<string, { finding: Finding; related: Finding[]; actors: Set<string> }>();
   // Strongest first, so a campaign's task is named after its worst finding.
@@ -338,6 +345,13 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
       monitor.setMeta(key, n ? String(n) : undefined);
       if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor is blind on ${phoneText(s.name, 60)}: ${BLIND_AFTER} checks in a row couldn't read it.`);
     }
+  }
+  // A probe is code's and runs whether or not Cliff's check did, so its blind spot counts on its own.
+  for (const p of check.probes) {
+    const key = `blind:probe:${p.name.toLowerCase().slice(0, 60)}`;
+    const n = probeBlind(p) ? Number(monitor.meta(key) ?? 0) + 1 : 0;
+    monitor.setMeta(key, n ? String(n) : undefined);
+    if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor probe ${phoneText(p.name, 60)} failed or found no data ${BLIND_AFTER} checks in a row.`);
   }
   monitor.setMeta(`settled:${checkId}`, iso);
   return { alerts: monitor.unsentAlerts(checkId), opened, updated };

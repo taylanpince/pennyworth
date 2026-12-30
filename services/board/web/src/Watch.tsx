@@ -10,8 +10,8 @@ import { ago } from "./util";
 const UNTIL_RESUMED_YEAR = "9999";
 type Filter = "all" | "attack" | "notable" | "failed";
 
-/** The check's last word: the second look's when it ran and answered. */
-const verdictOf = (c: MonitorCheck) => (c.status !== "done" ? c.status : (c.second?.status === "done" && c.second.verdict) || c.verdict || "invalid");
+/** The check's last word: the second look's when it ran and answered. A failed check has one only when a probe breached. */
+const verdictOf = (c: MonitorCheck) => (c.status !== "done" ? (c.second?.status === "done" && c.second.verdict) || c.verdict || c.status : (c.second?.status === "done" && c.second.verdict) || c.verdict || "invalid");
 
 function Verdict({ c }: { c: MonitorCheck }) {
   const v = verdictOf(c);
@@ -203,6 +203,16 @@ function CheckRow({ c, open, onToggle }: { c: MonitorCheck; open: boolean; onTog
               <b>Second look</b> ({c.second.engine}): {c.second.verdict ?? c.second.status}
               {c.second.summary ? ` · ${c.second.summary}` : ""}
             </p>
+          )}
+          {c.probes.length > 0 && (
+            <ul className="small watch-probes">
+              {c.probes.map((p) => (
+                <li key={p.name} className={p.breached ? "breached" : undefined}>
+                  <b>{p.name}</b> ({p.above !== undefined ? `above ${p.above}` : p.below !== undefined ? `below ${p.below}` : "not run"}): {p.status === "failed" ? `failed${p.error ? `: ${p.error}` : ""}` : p.breached ? "breached" : "within"}
+                  {p.series.length > 0 && ` · ${p.series.map((x) => `${x.labels} ${Number(x.value.toPrecision(4))}`).join("; ")}`}
+                </li>
+              ))}
+            </ul>
           )}
           {(c.check?.findings ?? []).map((f, i) => (
             <div key={i} className="watch-finding">

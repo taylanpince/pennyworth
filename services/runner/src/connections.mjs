@@ -23,14 +23,14 @@ function run(argv, timeout = 20_000) {
 }
 
 /** One tool call on a loopback MCP endpoint (stateless streamable HTTP). */
-async function mcpTool(url, token, name, args, fetchImpl) {
+export async function mcpTool(url, token, name, args, fetchImpl = fetch, timeoutMs = 20_000) {
   let id = 0;
   const rpc = async (method, params) => {
     const res = await fetchImpl(url, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     if (!res.ok) throw Object.assign(new Error(`${res.status} ${text.slice(0, 200)}`), { status: res.status });

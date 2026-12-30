@@ -219,6 +219,19 @@ monitor:
   effort: medium
   second_look: { engine: claude }  # a notable or attack verdict is checked again before anyone is woken; false to skip
   board_url: ""                  # the board as your phone reaches it (https://<host>.ts.net), for the alert's link to the task
+  # Probes (D-112): PromQL the runner runs itself over each check's window, through the Grafana proxy,
+  # before Cliff starts. Cliff gets the numbers; a breach (any series past `above`, or under `below`)
+  # makes the check at least notable whatever he says, and a probe failing (or matching no series) two
+  # checks in a row is a blind-spot alert: write queries that always answer, e.g. `... or vector(0)` for an
+  # `above` probe (never for a `below` one, where the zero would breach every window). An entry that
+  # doesn't parse is reported as a failed probe too. For what an attack spends rather than breaks: balances of relayers, paymasters,
+  # faucets and hot wallets. `datasource` is a Prometheus datasource uid in Grafana.
+  probes: []
+  #  - name: float burned per hour
+  #    what: share of each relayer's sender balance spent in the last hour
+  #    datasource: <prometheus datasource uid>
+  #    expr: sum by (app) (clamp_min(-delta(sender_balance[1h]), 0)) / clamp_min(sum by (app) (sender_balance), 1e-9)
+  #    above: 0.01               # 1% of the float in an hour; set it well over the worst normal hour
 # Phone alerts: set up Pushover in Settings → Attack monitor (your user key and an app token, checked with
 # Pushover and saved as pushover.json in the secrets folder; a test follows). A new attack is an emergency alert.
 

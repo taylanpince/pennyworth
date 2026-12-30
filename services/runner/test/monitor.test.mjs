@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { privateReads } from "../src/engines.mjs";
-import { CHECK_FILE, MONITOR_TOOLS, NO_REPOSITORY, REPORT_FILE, checkWindow, modelUnavailable, monitorConfig, monitorPrompt, notesTool, pollReceipts, runCheck } from "../src/monitor.mjs";
+import { CHECK_FILE, MONITOR_TOOLS, NO_REPOSITORY, REPORT_FILE, checkWindow, modelUnavailable, monitorConfig, monitorPrompt, notesTool, pollReceipts, probesConfig, runCheck, worstSeries } from "../src/monitor.mjs";
 import { pushoverCredentials, receiptState, sendAlert } from "../src/notify.mjs";
 
 const T = Date.parse("2026-12-17T12:00:00Z");
@@ -17,6 +17,9 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
   const posts = [];
   const runs = [];
   const registered = [];
+  // The board's floor (D-112), as the real route applies it: a breached probe makes a check at least notable.
+  let lastProbes = [];
+  const floor = (v, probes) => (probes.some((p) => p.status === "ok" && p.series.some((s) => (p.above !== undefined ? s.value > p.above : s.value < p.below))) && (v === null || v === "quiet") ? "notable" : v);
   const board = {
     get: async (path) => {
       assert.equal(path, "/internal/runner/monitor/context");
@@ -25,10 +28,11 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
     post: async (path, body) => {
       if (path === "/internal/runner/monitor/sweep") return { alerts: [], settled: [] };
       posts.push({ path, body });
-      if (path.endsWith("/second")) return { id: "x", second: { verdict: body.check?.verdict ?? null, status: body.status } };
+      if (path.endsWith("/second")) return { id: "x", second: { verdict: floor(body.check?.verdict ?? null, lastProbes), status: body.status } };
       if (path.endsWith("/settle")) return { alerts, opened: alerts.map((a) => a.identifier).filter(Boolean), updated: [] };
       if (path.endsWith("/receipt") || path.endsWith("/sent")) return { ok: true };
-      return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: body.check?.verdict ?? null, learned: { applied: [], proposed: [], dropped: 0 } };
+      lastProbes = body.probes ?? [];
+      return { id: body.id, status: body.status === "done" ? "done" : body.status, verdict: floor(body.check?.verdict ?? null, lastProbes), learned: { applied: [], proposed: [], dropped: 0 } };
     },
   };
   const runAgent = async (job) => {
@@ -63,7 +67,7 @@ function harness({ verdict = "quiet", second = "quiet", unavailable = [], noFile
 
 describe("the attack monitor's check (D-107)", () => {
   it("defaults to Codex on Astra 6.3 at medium effort, every 30 minutes, with a Claude second look", () => {
-    assert.deepEqual(monitorConfig(), { intervalMinutes: 30, deadlineMinutes: 20, engine: "codex", model: "gpt-6.3-astra", fallbackModel: "gpt-6-astra", effort: "medium", secondLook: { engine: "claude", model: undefined }, boardUrl: undefined });
+    assert.deepEqual(monitorConfig(), { intervalMinutes: 30, deadlineMinutes: 20, engine: "codex", model: "gpt-6.3-astra", fallbackModel: "gpt-6-astra", effort: "medium", secondLook: { engine: "claude", model: undefined }, boardUrl: undefined, probes: { list: [], skipped: [] } });
     assert.equal(monitorConfig({ board_url: "http://evil.example/x" }).boardUrl, undefined, "https, no path");
     assert.equal(monitorConfig({ interval_minutes: 1 }).intervalMinutes, 10, "never more often than every 10 minutes");
     assert.equal(monitorConfig({ second_look: false }).secondLook, undefined);
@@ -163,7 +167,19 @@ describe("the attack monitor's check (D-107)", () => {
     const base = { user: "T", window: { from: "a", to: "b" }, context: {}, gcp: {}, grafana: true, cloudflare: true };
     assert.match(monitorPrompt({ ...base, incidentio: true }), /\*\*incident\.io\*\*.*for context.*Not a source to report/);
     assert.doesNotMatch(monitorPrompt({ ...base, incidentio: false }), /incident\.io/);
+    // An open incident can't cover a drain: the attacker may hide behind it, or be its cause.
+    assert.match(monitorPrompt({ ...base, incidentio: true }), /never explains away money going out/);
+    assert.doesNotMatch(monitorPrompt({ ...base, incidentio: true }), /likely that, not an attack/);
   });
+
+  it("tells Cliff that money going out is an attack, even when every request is valid", () => {
+    const p = monitorPrompt({ user: "T", window: { from: "a", to: "b" }, context: {}, gcp: {}, grafana: true, cloudflare: true });
+    assert.match(p, /Money going out is an attack surface too/);
+    assert.match(p, /resource-drain/);
+    assert.match(p, /balance\|sender\|gas/, "where to look in Grafana");
+    assert.doesNotMatch(p, /<<<CODE_QUERIES/, "no probes configured, no block");
+  });
+
 
   it("gives a role limited to some reads only those", () => {
     const dir = mkdtempSync(join(tmpdir(), "pw-reads-"));
@@ -256,5 +272,152 @@ describe("the attack monitor's check (D-107)", () => {
     const fetchImpl = async (url) => Response.json(String(url).includes("rrrr") ? { status: 1, acknowledged: 1, acknowledged_at: 1797600000 } : { status: 1, acknowledged: 0, expired: 0 });
     await pollReceipts({ cfg: { secretsDir: dir }, board, log: () => {}, fetchImpl });
     assert.deepEqual(posted, [{ path: "/internal/runner/monitor/alerts/3/done", body: { acknowledgedAt: new Date(1797600000 * 1000).toISOString() } }]);
+  });
+});
+
+describe("the monitor's probes: code's PromQL over each window (D-112)", () => {
+  const drain = { name: "relayer float burned per hour", datasource: "grafanacloud-prom", expr: "sum by (app) (x)", above: 0.01, what: "share of the sender balance spent in the last hour" };
+
+  it("takes probes with one threshold each, and skips the rest with the reason", () => {
+    const { list, skipped } = probesConfig([
+      drain,
+      { ...drain, name: "Relayer float burned per hour" },
+      { ...drain, name: "both", below: 1 },
+      { ...drain, name: "none", above: undefined },
+      { ...drain, name: "bad\nname" },
+      { ...drain, name: "ds", datasource: "a b" },
+      { ...drain, name: "low tx", above: undefined, below: 5 },
+    ]);
+    assert.deepEqual(
+      list.map((p) => [p.name, p.above, p.below]),
+      [
+        ["relayer float burned per hour", 0.01, undefined],
+        ["low tx", undefined, 5],
+      ],
+    );
+    assert.deepEqual(
+      skipped.map((s) => s.why),
+      ["a name used twice", "exactly one of above or below, a number", "exactly one of above or below, a number", "a name of up to 60 letters, digits, spaces and . : / ( ) % - _", "a Prometheus datasource uid"],
+    );
+    assert.deepEqual(probesConfig("nope"), { list: [], skipped: [] });
+    assert.equal(monitorConfig({ probes: [drain] }).probes.list.length, 1);
+  });
+
+  it("reads each series' worst value in the window, worst first", () => {
+    const text = JSON.stringify({
+      data: [
+        { metric: { app: "relayer-mainnet" }, values: [[1798477200, "0.0005"], [1798484400, "0.047"]] },
+        { metric: { app: "relayer-polygon" }, values: [[1798625700, "0.0136"], [1798626600, "0.358"], [1798627500, "NaN"]] },
+      ],
+    });
+    assert.deepEqual(worstSeries(text, drain), [
+      { labels: "app=relayer-polygon", value: 0.358, at: "2026-12-30T10:30:00.000Z" },
+      { labels: "app=relayer-mainnet", value: 0.047, at: "2026-12-28T19:00:00.000Z" },
+    ]);
+    assert.deepEqual(worstSeries(text, { below: 1 }).map((s) => s.value), [0.0005, 0.0136]);
+    assert.deepEqual(worstSeries(JSON.stringify({ data: [{ metric: {}, value: [1798477200, "3"] }] }), drain), [{ labels: "(no labels)", value: 3, at: "2026-12-28T17:00:00.000Z" }]);
+  });
+
+  it("runs them through the Grafana proxy before Cliff, hands him the numbers and the board the results", async () => {
+    const { deps, posts, runs, dir } = harness({ verdict: "quiet" });
+    writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");
+    deps.cfg.grafanaTokenFile = join(dir, "grafana_mcp_token");
+    deps.cfg.grafanaMcpUrl = "http://127.0.0.1:3124/mcp";
+    deps.cfg.monitor = { probes: [drain, { ...drain, name: "broken", expr: "oops(" }] };
+    const calls = [];
+    deps.fetchImpl = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, auth: init.headers.authorization, body });
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      if (body.params.arguments.expr === "oops(") return Response.json({ jsonrpc: "2.0", id: body.id, result: { isError: true, content: [{ type: "text", text: "parse error" }] } });
+      const data = [{ metric: { app: "relayer-polygon", "<!-- x -->": "y" }, values: [[1798626600, "0.358"]] }, { metric: { app: "relayer-base" }, values: [[1798626600, "0.0001"]] }];
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ data }) }] } });
+    };
+    await runCheck(deps);
+    const query = calls.find((c) => c.body.method === "tools/call" && c.body.params.arguments.expr === "sum by (app) (x)");
+    assert.equal(query.url, "http://127.0.0.1:3124/mcp");
+    assert.equal(query.auth, "Bearer gt");
+    assert.deepEqual(query.body.params, {
+      name: "query_prometheus",
+      arguments: { datasourceUid: "grafanacloud-prom", expr: "sum by (app) (x)", queryType: "range", startTime: "2026-12-17T11:25:00.000Z", endTime: "2026-12-17T12:00:00.000Z", stepSeconds: 60 },
+    });
+    // Cliff gets the numbers, with the probe's breach marked and the query to start from.
+    assert.match(runs[0].prompt, /<<<CODE_QUERIES\n- relayer float burned per hour \(share of the sender balance spent in the last hour\), breach above 0\.01: BREACHED\n  - app=relayer-polygon, x =y: 0\.358 at 2026-12-30T10:30:00\.000Z \(over the line\)/);
+    assert.match(runs[0].prompt, /- broken[^\n]*: FAILED: parse error/);
+    assert.match(runs[0].prompt, /query \(grafanacloud-prom\): sum by \(app\) \(x\)/);
+    assert.doesNotMatch(runs[0].prompt.split("<<<CODE_QUERIES")[1], /<!--/, "no markers from labels");
+    // The board gets code's results, to decide the floor itself.
+    const [rec] = posts;
+    assert.deepEqual(rec.body.probes, [
+      { name: "relayer float burned per hour", above: 0.01, status: "ok", series: [{ labels: "app=relayer-polygon, x =y", value: 0.358, at: "2026-12-30T10:30:00.000Z" }, { labels: "app=relayer-base", value: 0.0001, at: "2026-12-30T10:30:00.000Z" }] },
+      { name: "broken", above: 0.01, status: "failed", error: "parse error", series: [] },
+    ]);
+  });
+
+  it("reports a probe whose query matches no series as failed, not within (Linus's review)", async () => {
+    const { deps, posts, runs, dir } = harness({ verdict: "quiet" });
+    writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");
+    deps.cfg.grafanaTokenFile = join(dir, "grafana_mcp_token");
+    deps.cfg.grafanaMcpUrl = "http://127.0.0.1:3124/mcp";
+    deps.cfg.monitor = { probes: [drain] };
+    deps.fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ data: [], warnings: [] }) }] } });
+    };
+    await runCheck(deps);
+    assert.deepEqual(posts[0].body.probes, [{ name: drain.name, above: 0.01, status: "failed", error: "no data: the query matched no series in the window", series: [] }]);
+    assert.match(runs[0].prompt, /FAILED: no data/);
+  });
+
+  it("sends a skipped entry to the board as a failed probe, so a config typo is a blind spot (Linus's review)", async () => {
+    const { deps, posts } = harness();
+    deps.cfg.monitor = { probes: [drain, { ...drain, name: "no threshold", above: undefined }] };
+    deps.fetchImpl = async () => assert.fail("no token, no call");
+    await runCheck(deps);
+    assert.deepEqual(posts[0].body.probes, [
+      { name: drain.name, above: 0.01, status: "failed", error: "Grafana isn't connected", series: [] },
+      { name: "no threshold (skipped)", status: "failed", error: "not run: the entry needs exactly one of above or below, a number", series: [] },
+    ]);
+  });
+
+  it("never sends the board more than 20 probes, skipped entries included (Linus's review)", async () => {
+    const { deps, posts } = harness();
+    deps.cfg.monitor = { probes: [...Array.from({ length: 21 }, (_, i) => ({ ...drain, name: `p${i}` })), { ...drain, name: "typo", above: undefined }] };
+    deps.fetchImpl = async () => assert.fail("no token, no call");
+    await runCheck(deps);
+    assert.equal(posts[0].body.probes.length, 20);
+    assert.deepEqual(posts[0].body.probes.map((p) => p.name), Array.from({ length: 20 }, (_, i) => `p${i}`));
+  });
+
+  it("gets the floored verdict back from the board and asks the second look on a breach", async () => {
+    const { deps, runs, dir } = harness({ verdict: "quiet", second: "attack" });
+    writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");
+    deps.cfg.grafanaTokenFile = join(dir, "grafana_mcp_token");
+    deps.cfg.grafanaMcpUrl = "http://127.0.0.1:3124/mcp";
+    deps.cfg.monitor = { probes: [drain] };
+    deps.fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ data: [{ metric: { app: "relayer-polygon" }, values: [[1798626600, "0.358"]] }] }) }] } });
+    };
+    await runCheck(deps);
+    assert.equal(runs.length, 2, "Cliff said quiet, the breach made it notable, so the second look ran");
+    assert.match(runs[1].prompt, /A second look/);
+  });
+
+  it("reports every probe failed when Grafana isn't connected, and runs Cliff anyway", async () => {
+    const { deps, posts, runs } = harness();
+    deps.cfg.monitor = { probes: [drain] };
+    deps.fetchImpl = async () => assert.fail("no token, no call");
+    await runCheck(deps);
+    assert.equal(runs.length, 1);
+    assert.deepEqual(posts[0].body.probes, [{ name: drain.name, above: 0.01, status: "failed", error: "Grafana isn't connected", series: [] }]);
+  });
+
+  it("sends no probes when none are configured", async () => {
+    const { deps, posts } = harness();
+    await runCheck(deps);
+    assert.equal(posts[0].body.probes, undefined);
   });
 });
