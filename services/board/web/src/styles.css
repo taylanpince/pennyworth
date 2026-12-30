@@ -1076,6 +1076,8 @@ span.mem-kind { display: inline-flex; align-items: center; }
 .watch-check-body { padding: 0 14px 14px 136px; display: grid; gap: 8px; }
 .watch-check-body p { margin: 0; }
 .watch-finding p { margin: 0 0 4px; }
+.watch-probes { margin: 0; padding-left: 18px; }
+.watch-probes li.breached { color: var(--danger); }
 .watch-evidence { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; }
 .watch-report { padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 14px; overflow-x: auto; }
 .watch-knowledge { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); margin-bottom: 8px; }

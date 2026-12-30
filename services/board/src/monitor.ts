@@ -79,6 +79,38 @@ export const CheckSchema = z
   .strict();
 export type Check = z.infer<typeof CheckSchema>;
 
+/**
+ * One probe's result: PromQL the runner ran over the window, its threshold, and the worst series. The
+ * runner's code, not Cliff's text; whether it breached is decided here, from the numbers.
+ */
+export const ProbeSchema = z
+  .object({
+    name: text(60),
+    above: z.number().finite().optional(),
+    below: z.number().finite().optional(),
+    status: z.enum(["ok", "failed"]),
+    error: z.string().trim().max(300).optional(),
+    series: z
+      .array(z.object({ labels: z.string().max(160), value: z.number().finite(), at: z.iso.datetime() }).strict())
+      .max(5)
+      .default([]),
+  })
+  .strict()
+  .refine((p) => (p.above === undefined) !== (p.below === undefined), "a probe has exactly one of above or below");
+export type Probe = z.infer<typeof ProbeSchema>;
+
+/** Whether a probe crossed its threshold in the window. */
+export const breached = (p: Probe) => p.status === "ok" && p.series.some((s) => (p.above !== undefined ? s.value > p.above : s.value < p.below!));
+
+/**
+ * A verdict with the probes' floor: a breached probe makes a check at least `notable`, whatever Cliff
+ * (or the second look) said, and gives a check that failed a verdict at all. Cliff never lowers it.
+ */
+export function floorVerdict(verdict: Check["verdict"] | null, probes: Probe[]): Check["verdict"] | null {
+  if (!probes.some(breached)) return verdict;
+  return verdict === "attack" ? "attack" : "notable";
+}
+
 /** The runner's report of one check (POST /internal/runner/monitor/checks). `check` is validated here. */
 export const CheckReportSchema = z
   .object({
@@ -94,6 +126,7 @@ export const CheckReportSchema = z
     check: z.unknown().optional(),
     report: z.string().max(200_000).optional(),
     costUsd: z.number().nonnegative().optional(),
+    probes: z.array(ProbeSchema).max(20).optional(),
   })
   .strict();
 export type CheckReport = z.infer<typeof CheckReportSchema>;
@@ -127,6 +160,8 @@ export interface CheckRow {
   costUsd: number | null;
   second: { engine: string; model: string | null; status: string; verdict: Check["verdict"] | null; summary: string | null; error: string | null } | null;
   learned: { applied: string[]; proposed: string[]; dropped: number };
+  /** The runner's probes over the window (D-112); a breached one floors the verdict at notable. */
+  probes: (Probe & { breached: boolean })[];
 }
 
 export interface KnowledgeEntry {
@@ -254,6 +289,9 @@ export class MonitorStore {
     // Campaigns (18 Dec): the IPs and accounts an incident has seen, for grouping findings across hosts.
     const incidentColumns = (db.prepare("PRAGMA table_info(monitor_incidents)").all() as { name: string }[]).map((c) => c.name);
     if (!incidentColumns.includes("actors")) db.exec("ALTER TABLE monitor_incidents ADD COLUMN actors TEXT NOT NULL DEFAULT '[]'");
+    // Probes (D-112): code's queries over each check's window.
+    const checkColumns = (db.prepare("PRAGMA table_info(monitor_checks)").all() as { name: string }[]).map((c) => c.name);
+    if (!checkColumns.includes("probes_json")) db.exec("ALTER TABLE monitor_checks ADD COLUMN probes_json TEXT");
   }
 
   private iso = () => new Date(this.now()).toISOString();
@@ -274,15 +312,20 @@ export class MonitorStore {
           .join("; ")}`;
       }
     }
+    const probes = r.probes ?? [];
+    const breaches = probes.filter(breached).map((p) => p.name);
+    const verdict = floorVerdict(check?.verdict ?? null, probes);
+    // A check that failed has no summary of Cliff's: code says why it's notable anyway.
+    const summary = check ? oneLine(check.summary) : breaches.length ? `A probe breached its threshold: ${oneLine(breaches.join(", "))}.` : null;
     this.prune();
     // The row first: a check reported twice (a retried POST) learns and counts its hits once.
     const inserted = this.db
       .prepare(
-        `INSERT INTO monitor_checks (id, started_at, finished_at, window_from, window_to, status, verdict, summary, check_json, report, error, engine, model, cost_usd, learned_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO monitor_checks (id, started_at, finished_at, window_from, window_to, status, verdict, summary, check_json, report, error, engine, model, cost_usd, learned_json, probes_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       )
-      .run(r.id, r.startedAt, r.finishedAt, r.windowFrom, r.windowTo, status, check?.verdict ?? null, check ? oneLine(check.summary) : null, check ? JSON.stringify(check) : null, r.report ?? null, error, r.engine, r.model ?? null, r.costUsd ?? null, JSON.stringify({ applied: [], proposed: [], dropped: 0 }));
+      .run(r.id, r.startedAt, r.finishedAt, r.windowFrom, r.windowTo, status, verdict, summary, check ? JSON.stringify(check) : null, r.report ?? null, error, r.engine, r.model ?? null, r.costUsd ?? null, JSON.stringify({ applied: [], proposed: [], dropped: 0 }), probes.length ? JSON.stringify(probes) : null);
     if (inserted.changes && check) {
       const learned = this.learn(check, `check:${r.id}`);
       this.hit(check.knowledge_hits);
@@ -293,13 +336,15 @@ export class MonitorStore {
 
   /** The second look's result, on the check it re-ran. */
   recordSecondLook(id: string, s: SecondLook): CheckRow | undefined {
-    if (!this.check(id)) return undefined;
+    const row = this.check(id);
+    if (!row) return undefined;
     const parsed = s.status === "done" ? CheckSchema.safeParse(s.check) : undefined;
     const second = {
       engine: s.engine,
       model: s.model ?? null,
       status: parsed && !parsed.success ? "invalid" : s.status,
-      verdict: parsed?.success ? parsed.data.verdict : null,
+      // The same probes floor the second look: it can't talk a breach down to quiet either.
+      verdict: parsed?.success ? floorVerdict(parsed.data.verdict, row.probes) : null,
       summary: parsed?.success ? oneLine(parsed.data.summary) : null,
       error: parsed && !parsed.success ? "check.json didn't validate" : (s.error ?? null),
     };
@@ -651,5 +696,6 @@ function toCheck(r: Row): CheckRow {
     costUsd: (r.cost_usd as number | null) ?? null,
     second: r.second_json ? JSON.parse(r.second_json as string) : null,
     learned: r.learned_json ? JSON.parse(r.learned_json as string) : { applied: [], proposed: [], dropped: 0 },
+    probes: ((r.probes_json ? JSON.parse(r.probes_json as string) : []) as Probe[]).map((p) => ({ ...p, breached: breached(p) })),
   };
 }

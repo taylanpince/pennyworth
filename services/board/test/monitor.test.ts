@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { AUTOMATION_OFF, AutomationSchema } from "../src/autosettings.js";
-import { clean, DIGEST_BUDGET, digest, KnowledgeNotFound, LEARN_CAPS, MonitorStore, type CheckReport } from "../src/monitor.js";
+import { CheckReportSchema, clean, DIGEST_BUDGET, digest, KnowledgeNotFound, LEARN_CAPS, MonitorStore, type CheckReport, type Probe } from "../src/monitor.js";
 
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const store = (now = () => T0) => new MonitorStore(new DatabaseSync(":memory:"), now);
@@ -178,5 +178,53 @@ describe("the attack monitor's checks (D-107)", () => {
   it("keeps the monitor off in automation settings saved before it existed", () => {
     expect(AutomationSchema.parse({ enabled: true, prWatches: true, crossReview: true, followUps: true, supervisor: true }).monitor).toBe(false);
     expect(AUTOMATION_OFF.monitor).toBe(false);
+  });
+});
+
+describe("the monitor's probes (D-112)", () => {
+  const drain = (value: number, over: Partial<Probe> = {}): Probe => ({ name: "relayer float burned per hour", above: 0.01, status: "ok", series: [{ labels: "app=relayer-polygon", value, at: "2026-12-17T11:45:00.000Z" }], ...over });
+
+  it("makes a check with a breached probe at least notable, whatever Cliff said", () => {
+    const m = store();
+    expect(m.recordCheck(report(check(), { probes: [drain(0.36)] }))).toMatchObject({ verdict: "notable", summary: "Nothing unusual in the last 35 minutes." });
+    expect(m.recordCheck(report(check({ verdict: "attack" }), { probes: [drain(0.36)] })).verdict).toBe("attack");
+    // Within the line, failed, or below a `below` line's breach: Cliff's word stands.
+    expect(m.recordCheck(report(check(), { probes: [drain(0.0005)] })).verdict).toBe("quiet");
+    expect(m.recordCheck(report(check(), { probes: [drain(0, { status: "failed", error: "parse error", series: [] })] })).verdict).toBe("quiet");
+    expect(m.recordCheck(report(check(), { probes: [drain(4, { above: undefined, below: 5, name: "sent per hour" })] })).verdict).toBe("notable");
+    expect(m.recordCheck(report(check(), { probes: [drain(6, { above: undefined, below: 5, name: "sent per hour" })] })).verdict).toBe("quiet");
+  });
+
+  it("gives a failed check a verdict when a probe breached, in code's words", () => {
+    const m = store();
+    const c = m.recordCheck(report(undefined, { status: "timeout", error: "deadline", probes: [drain(0.36)] }));
+    expect(c).toMatchObject({ status: "timeout", verdict: "notable", summary: "A probe breached its threshold: relayer float burned per hour." });
+    expect(m.recordCheck(report(undefined, { status: "failed", probes: [drain(0.0001)] })).verdict).toBeNull();
+  });
+
+  it("won't let the second look talk a breach down to quiet", () => {
+    const m = store();
+    const c = m.recordCheck(report(check({ verdict: "notable" }), { probes: [drain(0.36)] }));
+    m.recordSecondLook(c.id, { engine: "claude", status: "done", check: check({ verdict: "quiet", summary: "Part of the open incident." }) });
+    expect(m.check(c.id)?.second?.verdict).toBe("notable");
+    expect(m.context().recent[0]?.verdict).toBe("notable");
+  });
+
+  it("keeps the probes with the check, breach decided here from the numbers", () => {
+    const m = store();
+    const c = m.recordCheck(report(check(), { probes: [drain(0.36), drain(0, { name: "other", status: "failed", series: [] })] }));
+    expect(m.check(c.id)?.probes.map((p) => [p.name, p.breached])).toEqual([
+      ["relayer float burned per hour", true],
+      ["other", false],
+    ]);
+    expect(m.recordCheck(report(check())).probes).toEqual([]);
+  });
+
+  it("refuses a probe with both thresholds or neither, and a series that isn't a number", () => {
+    const base = report(check());
+    expect(CheckReportSchema.safeParse({ ...base, probes: [{ ...drain(1), below: 2 }] }).success).toBe(false);
+    expect(CheckReportSchema.safeParse({ ...base, probes: [{ ...drain(1), above: undefined }] }).success).toBe(false);
+    expect(CheckReportSchema.safeParse({ ...base, probes: [{ ...drain(1), series: [{ labels: "a", value: "1", at: "2026-12-17T11:45:00.000Z" }] }] }).success).toBe(false);
+    expect(CheckReportSchema.safeParse({ ...base, probes: [drain(1)] }).success).toBe(true);
   });
 });

@@ -339,6 +339,13 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
       if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor is blind on ${phoneText(s.name, 60)}: ${BLIND_AFTER} checks in a row couldn't read it.`);
     }
   }
+  // A probe is code's and runs whether or not Cliff's check did, so its blind spot counts on its own.
+  for (const p of check.probes) {
+    const key = `blind:probe:${p.name.toLowerCase().slice(0, 60)}`;
+    const n = p.status === "failed" ? Number(monitor.meta(key) ?? 0) + 1 : 0;
+    monitor.setMeta(key, n ? String(n) : undefined);
+    if (n === BLIND_AFTER) alert("normal", "blind", `Attack monitor probe ${phoneText(p.name, 60)} failed ${BLIND_AFTER} checks in a row.`);
+  }
   monitor.setMeta(`settled:${checkId}`, iso);
   return { alerts: monitor.unsentAlerts(checkId), opened, updated };
 }

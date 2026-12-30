@@ -53,9 +53,9 @@ function harness() {
   const monitor = new MonitorStore(new DatabaseSync(":memory:"), () => now);
   const { pc, issues, comments } = fakePc();
   let k = 0;
-  const run = async (c: unknown, opts: { status?: CheckReport["status"]; second?: unknown } = {}) => {
+  const run = async (c: unknown, opts: { status?: CheckReport["status"]; second?: unknown; probes?: CheckReport["probes"] } = {}) => {
     const id = `chk-${String(++k).padStart(6, "0")}`;
-    monitor.recordCheck({ id, startedAt: new Date(now).toISOString(), finishedAt: new Date(now).toISOString(), windowFrom: new Date(now - 35 * 60_000).toISOString(), windowTo: new Date(now).toISOString(), status: opts.status ?? "done", engine: "codex", check: c });
+    monitor.recordCheck({ id, startedAt: new Date(now).toISOString(), finishedAt: new Date(now).toISOString(), windowFrom: new Date(now - 35 * 60_000).toISOString(), windowTo: new Date(now).toISOString(), status: opts.status ?? "done", engine: "codex", check: c, ...(opts.probes ? { probes: opts.probes } : {}) });
     if (opts.second) monitor.recordSecondLook(id, { engine: "claude", status: "done", check: opts.second });
     return settle({ pc, store, monitor, log: pino({ level: "silent" }), timezone: "Europe/Istanbul", now: () => now }, id);
   };
@@ -191,6 +191,22 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect((await h.run(blind)).alerts).toEqual([]);
     await h.run(undefined, { status: "timeout" });
     expect((await h.run(undefined, { status: "failed" })).alerts.map((a) => a.message)).toEqual(["Attack monitor: the last 2 checks failed (failed). It isn't watching."]);
+  });
+
+  it("says once when a probe keeps failing, whether or not Cliff's check ran (D-112)", async () => {
+    const h = harness();
+    const probes = [{ name: "relayer float burned per hour", above: 0.01, status: "failed" as const, error: "Grafana isn't connected", series: [] }];
+    expect((await h.run(check("quiet", []), { probes })).alerts).toEqual([]);
+    expect((await h.run(undefined, { status: "timeout", probes })).alerts.map((a) => a.message)).toEqual(["Attack monitor probe relayer float burned per hour failed 2 checks in a row."]);
+    expect((await h.run(check("quiet", []), { probes })).alerts).toEqual([]);
+  });
+
+  it("opens nothing on a breached probe alone: notable shows on the Watch view, and an attack still needs Cliff's finding (D-112)", async () => {
+    const h = harness();
+    const probes = [{ name: "relayer float burned per hour", above: 0.01, status: "ok" as const, series: [{ labels: "app=relayer-polygon", value: 0.36, at: new Date(T0).toISOString() }] }];
+    const r = await h.run(check("quiet", []), { probes });
+    expect(r).toMatchObject({ opened: [], alerts: [] });
+    expect(h.monitor.checks(1)[0]?.verdict).toBe("notable");
   });
 
   it("settles a check once, but hands back alerts the runner hasn't confirmed sending", async () => {
