@@ -100,6 +100,8 @@ export const ProbeSchema = z
 export type Probe = z.infer<typeof ProbeSchema>;
 
 /** Whether a probe crossed its threshold in the window. */
+/** A probe that couldn't see: it failed, or answered no series (a typo, a renamed metric, a stopped exporter). */
+export const probeBlind = (p: Probe) => p.status === "failed" || !p.series.length;
 export const breached = (p: Probe) => p.status === "ok" && p.series.some((s) => (p.above !== undefined ? s.value > p.above : s.value < p.below!));
 
 /**
@@ -158,7 +160,8 @@ export interface CheckRow {
   engine: string;
   model: string | null;
   costUsd: number | null;
-  second: { engine: string; model: string | null; status: string; verdict: Check["verdict"] | null; summary: string | null; error: string | null } | null;
+  /** The second look; its findings stand in for the first check's when that one failed (D-112). */
+  second: { engine: string; model: string | null; status: string; verdict: Check["verdict"] | null; summary: string | null; error: string | null; findings?: Check["findings"] } | null;
   learned: { applied: string[]; proposed: string[]; dropped: number };
   /** The runner's probes over the window (D-112); a breached one floors the verdict at notable. */
   probes: (Probe & { breached: boolean })[];
@@ -346,6 +349,7 @@ export class MonitorStore {
       // The same probes floor the second look: it can't talk a breach down to quiet either.
       verdict: parsed?.success ? floorVerdict(parsed.data.verdict, row.probes) : null,
       summary: parsed?.success ? oneLine(parsed.data.summary) : null,
+      findings: parsed?.success ? parsed.data.findings : [],
       error: parsed && !parsed.success ? "check.json didn't validate" : (s.error ?? null),
     };
     this.db.prepare("UPDATE monitor_checks SET second_json = ? WHERE id = ?").run(JSON.stringify(second), id);

@@ -197,8 +197,28 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     const h = harness();
     const probes = [{ name: "relayer float burned per hour", above: 0.01, status: "failed" as const, error: "Grafana isn't connected", series: [] }];
     expect((await h.run(check("quiet", []), { probes })).alerts).toEqual([]);
-    expect((await h.run(undefined, { status: "timeout", probes })).alerts.map((a) => a.message)).toEqual(["Attack monitor probe relayer float burned per hour failed 2 checks in a row."]);
+    expect((await h.run(undefined, { status: "timeout", probes })).alerts.map((a) => a.message)).toEqual(["Attack monitor probe relayer float burned per hour failed or found no data 2 checks in a row."]);
     expect((await h.run(check("quiet", []), { probes })).alerts).toEqual([]);
+  });
+
+  it("counts a probe that answers no series as blind, never as within (Linus's review)", async () => {
+    const h = harness();
+    const empty = [{ name: "relayer float burned per hour", above: 0.01, status: "ok" as const, series: [] }];
+    expect((await h.run(check("quiet", []), { probes: empty })).alerts).toEqual([]);
+    expect((await h.run(check("quiet", []), { probes: empty })).alerts.map((a) => a.message)).toEqual(["Attack monitor probe relayer float burned per hour failed or found no data 2 checks in a row."]);
+    expect(h.monitor.checks(1)[0]?.verdict).toBe("quiet");
+  });
+
+  it("opens the incident from the second look's findings when the first check failed and a probe breached (Linus's review)", async () => {
+    const h = harness();
+    const probes = [{ name: "relayer float burned per hour", above: 0.01, status: "ok" as const, series: [{ labels: "app=relayer-polygon", value: 0.36, at: new Date(T0).toISOString() }] }];
+    const drain = finding({ title: "Relayer senders drained by sponsored calls", vectors: ["resource-drain"], target: "relayer-polygon" });
+    const r = await h.run(undefined, { status: "timeout", probes, second: check("attack", [drain]) });
+    expect(r.opened).toHaveLength(1);
+    expect(r.alerts.map((a) => a.kind)).toEqual(["emergency"]);
+    // A failed check without a second look still opens nothing: no model named the attack.
+    const h2 = harness();
+    expect((await h2.run(undefined, { status: "timeout", probes })).opened).toEqual([]);
   });
 
   it("opens nothing on a breached probe alone: notable shows on the Watch view, and an attack still needs Cliff's finding (D-112)", async () => {

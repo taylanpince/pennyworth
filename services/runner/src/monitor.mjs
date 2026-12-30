@@ -129,7 +129,11 @@ export async function runProbes({ cfg, fetchImpl = fetch, log = () => {} }, prob
       if (!token) return { name: p.name, ...threshold(p), status: "failed", error: "Grafana isn't connected", series: [] };
       try {
         const text = await mcpTool(cfg.grafanaMcpUrl, token, "query_prometheus", { datasourceUid: p.datasource, expr: p.expr, queryType: "range", startTime: window.from, endTime: window.to, stepSeconds }, fetchImpl, 60_000);
-        return { name: p.name, ...threshold(p), status: "ok", series: worstSeries(text, p).slice(0, PROBE_SERIES) };
+        const series = worstSeries(text, p).slice(0, PROBE_SERIES);
+        // Prometheus answers a selector that matches nothing with an empty result, not an error: a typo, a
+        // renamed metric or a stopped exporter. That's a probe that can't see, so it's failed, never "within".
+        if (!series.length) return { name: p.name, ...threshold(p), status: "failed", error: "no data: the query matched no series in the window", series: [] };
+        return { name: p.name, ...threshold(p), status: "ok", series };
       } catch (err) {
         log("monitor probe failed", { probe: p.name, err: String(err.message ?? err).slice(0, 200) });
         return { name: p.name, ...threshold(p), status: "failed", error: String(err.message ?? err).replace(/\s+/g, " ").slice(0, 300), series: [] };

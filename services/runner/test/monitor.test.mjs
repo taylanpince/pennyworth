@@ -350,6 +350,22 @@ describe("the monitor's probes: code's PromQL over each window (D-112)", () => {
     ]);
   });
 
+  it("reports a probe whose query matches no series as failed, not within (Linus's review)", async () => {
+    const { deps, posts, runs, dir } = harness({ verdict: "quiet" });
+    writeFileSync(join(dir, "grafana_mcp_token"), "gt\n");
+    deps.cfg.grafanaTokenFile = join(dir, "grafana_mcp_token");
+    deps.cfg.grafanaMcpUrl = "http://127.0.0.1:3124/mcp";
+    deps.cfg.monitor = { probes: [drain] };
+    deps.fetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: {} });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify({ data: [], warnings: [] }) }] } });
+    };
+    await runCheck(deps);
+    assert.deepEqual(posts[0].body.probes, [{ name: drain.name, above: 0.01, status: "failed", error: "no data: the query matched no series in the window", series: [] }]);
+    assert.match(runs[0].prompt, /FAILED: no data/);
+  });
+
   it("reports every probe failed when Grafana isn't connected, and runs Cliff anyway", async () => {
     const { deps, posts, runs } = harness();
     deps.cfg.monitor = { probes: [drain] };

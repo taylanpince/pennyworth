@@ -221,8 +221,8 @@ monitor:
   board_url: ""                  # the board as your phone reaches it (https://<host>.ts.net), for the alert's link to the task
   # Probes (D-112): PromQL the runner runs itself over each check's window, through the Grafana proxy,
   # before Cliff starts. Cliff gets the numbers; a breach (any series past `above`, or under `below`)
-  # makes the check at least notable whatever he says, and a probe failing two checks in a row is a
-  # blind-spot alert. For what an attack spends rather than breaks: balances of relayers, paymasters,
+  # makes the check at least notable whatever he says, and a probe failing (or matching no series) two
+  # checks in a row is a blind-spot alert: write queries that always answer, e.g. `... or vector(0)`. For what an attack spends rather than breaks: balances of relayers, paymasters,
   # faucets and hot wallets. `datasource` is a Prometheus datasource uid in Grafana.
   probes: []
   #  - name: float burned per hour
