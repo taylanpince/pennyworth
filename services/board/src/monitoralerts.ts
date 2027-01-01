@@ -26,28 +26,25 @@ export const MONITOR_MARKER = "<!-- pennyworth-monitor -->";
 const RANK: Record<string, number> = { info: 0, low: 1, high: 2, critical: 3 };
 const rank = (s: string | undefined) => RANK[s ?? ""] ?? 0;
 
-const FP_PHRASE = /\b(false[ -]?positives?|not an attack)\b/gi;
-/** Anything that can deny, walk back or report someone else's "false positive": the whole comment is then unclear. */
-const FP_AGAINST = /\b(not|no|nor|never|none|nothing|hardly|doubt\w*|but|however|yet|although|though|actually|instead|until|unless|except|wrong|mistaken|incorrect|real|really|genuine|confirmed|says?|said|claims?|claimed|hopes?|thinks?|thought|calls?|called|calling|seems?|seemed|looks?|looked|maybe|perhaps|might|unsure|whether)\b|n[’']t\b/i;
+/** The form that calls an incident a false positive: the comment starts with it, a colon or dash right after, then why. */
+const FP_FORM = /^[\s*_>]*(false[ -]?positive|not an attack)[\s*_]*(:|—|–|\s-\s)/i;
+const FP_MENTION = /\b(false[ -]?positives?|not an attack)\b/i;
 
 /**
- * What the user's comment on an incident's task says about a false positive: `yes` when it says
- * "false positive" or "not an attack" plainly, with no sentence about it a question and nothing anywhere
- * in the comment that could deny, walk back or report it ("not a false positive", "…, but it's real",
- * "Cliff calls it a false positive"); `unclear` when it names one otherwise; null when it doesn't. This
- * weakens detection on their word, so anything short of plain is no (`noteFalsePositives` says so on
- * the task). The phrases themselves are taken out first: "not an attack" carries its own "not".
+ * What the user's comment on an incident's task says about a false positive. `yes` only in one form:
+ * the comment starts with "False positive:" or "Not an attack:" (a colon or dash right after), and the
+ * rest is why, kept as written. Code doesn't guess what free text means (a denial, a walk-back, a remark
+ * about the detector all use the same words); the form is the user's plain word, and it's what the
+ * incident description asks for. `mention` when it names one elsewhere, outside a question (the task
+ * then says what the form is); null otherwise.
  */
-export function falsePositiveWord(body: string): "yes" | "unclear" | null {
-  const t = body.trim();
-  const sentences = t.split(/(?<=[.!?;\n])/).map((x) => x.trim()).filter(Boolean);
-  const naming = sentences.filter((x) => new RegExp(FP_PHRASE.source, "i").test(x));
-  if (!naming.length) return null;
-  if (naming.some((x) => x.endsWith("?"))) return naming.every((x) => x.endsWith("?")) ? null : "unclear";
-  return FP_AGAINST.test(t.replace(FP_PHRASE, " ")) ? "unclear" : "yes";
+export function falsePositiveWord(body: string): "yes" | "mention" | null {
+  if (FP_FORM.test(body)) return "yes";
+  const named = body.split(/(?<=[.!?;\n])/).map((x) => x.trim()).filter((x) => FP_MENTION.test(x));
+  return named.some((x) => !x.endsWith("?")) ? "mention" : null;
 }
 
-/** Whether a comment plainly calls the incident a false positive (`falsePositiveWord`). */
+/** Whether a comment calls the incident a false positive in the form (`falsePositiveWord`). */
 export const saysFalsePositive = (body: string): boolean => falsePositiveWord(body) === "yes";
 
 /** The host an attack aims at, from whatever Cliff wrote ("https://id.example.app/rpc/x" → "id.example.app"). */
@@ -192,7 +189,7 @@ export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz:
     check.summary ? `> ${check.summary}` : "",
     findingText(f),
     related.length ? `**The same campaign elsewhere** (shared IPs or accounts):\n\n${related.map(findingText).join("\n\n")}` : "",
-    "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over. If it isn't an attack, say so in a comment (\"false positive: …\", with why): the monitor keeps your words as known benign._",
+    "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over. If it isn't an attack, start a comment with \"False positive:\" and say why: the monitor keeps your words as known benign._",
     `<!-- source:monitor:${fp} -->`,
   ]
     .filter(Boolean)
@@ -401,14 +398,19 @@ async function noteFalsePositives(deps: SettleDeps, i: Incident, issue: Issue, m
     const words = displayText(c.body).trim();
     const word = falsePositiveWord(words);
     if (!word) continue;
-    if (word === "unclear") {
-      // Failing closed shouldn't be silent: the task says it wasn't kept, once.
-      try {
-        await pc.addComment(issue.id, [`**Not noted for the monitor:** this comment mentions a false positive, but also says something that could deny or walk it back, so the monitor can't be sure. If it is one, say it plainly in a comment of its own ("False positive: …", with why), or add it in the Watch view.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
-        monitor.setMeta(`fp:${c.id}`, iso);
-      } catch (err) {
-        log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't say on the task that a false positive was unclear");
+    if (word === "mention") {
+      // Nothing kept, and the task says what would be, once an incident: a thread can mention it often.
+      const hint = `fp-hint:${issue.id}`;
+      if (!monitor.meta(hint)) {
+        try {
+          await pc.addComment(issue.id, [`**Nothing kept for the monitor from this comment.** It only keeps a comment that starts with "False positive:" (or "Not an attack:") and then says why; that comment becomes an entry under Known benign, in your words.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+          monitor.setMeta(hint, iso);
+        } catch (err) {
+          log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't say on the task how to call a false positive");
+          continue;
+        }
       }
+      monitor.setMeta(`fp:${c.id}`, iso);
       continue;
     }
     const flagged = clean(issue.title).replace(/^Attack:\s*/i, "").replace(/\s+/g, " ");
