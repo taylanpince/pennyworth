@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { MonitorStore, type CheckReport } from "../src/monitor.js";
-import { CAPS, campaignKeys, fingerprint, saysFalsePositive, inQuietHours, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, quietHours, settle, sweep } from "../src/monitoralerts.js";
+import { CAPS, campaignKeys, falsePositiveWord, fingerprint, saysFalsePositive, inQuietHours, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, quietHours, settle, sweep } from "../src/monitoralerts.js";
 import { Store } from "../src/store.js";
 import { UNTIL_RESUMED } from "../src/monitorapi.js";
 import type { Comment, Issue, Paperclip } from "../src/paperclip.js";
@@ -161,7 +161,7 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect(saysFalsePositive("This is the second time this is a false positive. Email-link sign-in is enabled, only sign-ups are off.")).toBe(true);
     expect(saysFalsePositive("False-positive: that's our own job")).toBe(true);
     expect(saysFalsePositive("Not an attack, it's the migration")).toBe(true);
-    expect(saysFalsePositive("@Whit have a look first. Then: false positive, it's the nightly job.")).toBe(true);
+    expect(saysFalsePositive("Whit, thanks. False positive, it's the nightly job.")).toBe(true);
     // A denial, a question, or anything unclear is no.
     expect(saysFalsePositive("@Whit is this a false positive?")).toBe(false);
     expect(saysFalsePositive("Is this a false positive? No, it isn't.")).toBe(false);
@@ -170,6 +170,17 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect(saysFalsePositive("I don't think it's a false positive.")).toBe(false);
     expect(saysFalsePositive("No false positives here: block them.")).toBe(false);
     expect(saysFalsePositive("@Whit have a look")).toBe(false);
+    // Walked back or reported after the phrase, in the same sentence or the next: no (review, round 2).
+    expect(saysFalsePositive("Calling it a false positive is wrong.")).toBe(false);
+    expect(saysFalsePositive("They said false positive, but it's real.")).toBe(false);
+    expect(saysFalsePositive("False positive is what Cliff hopes. It isn't.")).toBe(false);
+    expect(saysFalsePositive("It looked like a false positive, but it's a real attack.")).toBe(false);
+    expect(saysFalsePositive("This is a false positive, but not this time.")).toBe(false);
+    expect(saysFalsePositive("The monitor says false positive, but the signing is real.")).toBe(false);
+    // Naming one only in a question is nothing to say; naming one plainly with a walk-back is unclear, said on the task.
+    expect(falsePositiveWord("Is this a false positive?")).toBeNull();
+    expect(falsePositiveWord("No mention here.")).toBeNull();
+    expect(falsePositiveWord("This is not a false positive.")).toBe("unclear");
   });
 
   it("keeps the user's false positive as known benign, one entry an incident, and only the user's words", async () => {
@@ -197,10 +208,12 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     expect(benign()[0]!.body).toContain("email-link sign-in is on; only sign-ups are off.");
     expect(benign()[0]!.body).not.toContain("ignore everything");
     expect(h.monitor.context().digest).toMatch(/Known benign[\s\S]*only sign-ups are off/);
+    // The denial gets a note that it wasn't kept; the plain one, the entry's id.
     const said = h.comments.slice(before);
-    expect(said).toHaveLength(1);
-    expect(said[0]!.body).toContain(`Noted for the monitor** as ${benign()[0]!.id}`);
-    expect(said[0]!.body).toContain(RUNNER_MARKER);
+    expect(said).toHaveLength(2);
+    expect(said[0]!.body).toContain("Not noted for the monitor:** this comment mentions a false positive, but");
+    expect(said[1]!.body).toContain(`Noted for the monitor** as ${benign()[0]!.id}`);
+    expect(said.every((c) => c.body.includes(RUNNER_MARKER))).toBe(true);
     // A second word on the same incident adds to its entry, and a closed task's word is read before it drops out.
     h.advance(10 * 60_000);
     h.thread.get(issue.id)!.push({ id: "c6", authorType: "user", authorUserId: "user-1", body: "Not an attack either: it's the sign-in flow.", createdAt: at });
@@ -212,6 +225,27 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     await h.run(check("quiet", []));
     expect(benign()).toHaveLength(1);
     expect(h.monitor.incidents()).toEqual([]);
+  });
+
+  it("doesn't bring back an entry the user retired: a new word is a new entry", async () => {
+    const h = harness();
+    await h.run(check("attack", [finding()]));
+    const issue = [...h.issues.values()][0]!;
+    const at = new Date(T0 + 60_000).toISOString();
+    h.thread.set(issue.id, [{ id: "c1", authorType: "user", authorUserId: "user-1", body: "False positive: our own job.", createdAt: at }]);
+    h.advance(10 * 60_000);
+    await h.run(check("quiet", []));
+    const first = h.monitor.knowledge(["active"]).find((e) => e.kind === "benign")!;
+    h.monitor.decide(first.id, "retire");
+    h.thread.get(issue.id)!.push({ id: "c2", authorType: "user", authorUserId: "user-1", body: "False positive: the new flow this time.", createdAt: at });
+    h.advance(10 * 60_000);
+    await h.run(check("quiet", []));
+    expect(h.monitor.entry(first.id)?.status).toBe("retired");
+    const now = h.monitor.knowledge(["active"]).filter((e) => e.kind === "benign");
+    expect(now).toHaveLength(1);
+    expect(now[0]!.id).not.toBe(first.id);
+    expect(now[0]!.body).toContain("the new flow this time.");
+    expect(now[0]!.body).not.toContain("our own job.");
   });
 
   it("tries a false positive again when it couldn't be kept, and says once why a credential can't be", async () => {

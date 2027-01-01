@@ -26,25 +26,29 @@ export const MONITOR_MARKER = "<!-- pennyworth-monitor -->";
 const RANK: Record<string, number> = { info: 0, low: 1, high: 2, critical: 3 };
 const rank = (s: string | undefined) => RANK[s ?? ""] ?? 0;
 
+const FP_PHRASE = /\b(false[ -]?positives?|not an attack)\b/gi;
+/** Anything that can deny, walk back or report someone else's "false positive": the whole comment is then unclear. */
+const FP_AGAINST = /\b(not|no|nor|never|none|nothing|hardly|doubt\w*|but|however|yet|although|though|actually|instead|until|unless|except|wrong|mistaken|incorrect|real|really|genuine|confirmed|says?|said|claims?|claimed|hopes?|thinks?|thought|calls?|called|calling|seems?|seemed|looks?|looked|maybe|perhaps|might|unsure|whether)\b|n[’']t\b/i;
+
 /**
- * The user calling an incident a false positive in a comment on its task: a sentence that says "false
- * positive" or "not an attack", isn't a question, and has no negation before it ("not a false positive",
- * "I don't think it's a false positive"). Anything unclear is no: this weakens detection on their word,
- * so it has to be sure the word was said. Their words become what the monitor knows (`noteFalsePositives`).
+ * What the user's comment on an incident's task says about a false positive: `yes` when it says
+ * "false positive" or "not an attack" plainly, with no sentence about it a question and nothing anywhere
+ * in the comment that could deny, walk back or report it ("not a false positive", "…, but it's real",
+ * "Cliff calls it a false positive"); `unclear` when it names one otherwise; null when it doesn't. This
+ * weakens detection on their word, so anything short of plain is no (`noteFalsePositives` says so on
+ * the task). The phrases themselves are taken out first: "not an attack" carries its own "not".
  */
-export function saysFalsePositive(body: string): boolean {
-  const PHRASE = /\b(false[ -]?positives?|not an attack)\b/i;
-  const NEGATED = /\b(not|no|never|nor|hardly|doubt)\b|n[’']t\b/i;
-  return body
-    .split(/(?<=[.!?;\n])/)
-    .map((s) => s.trim())
-    .some((s) => {
-      const m = PHRASE.exec(s);
-      if (!m || s.endsWith("?")) return false;
-      // "not an attack" carries its own "not": only what comes before the phrase can negate it.
-      return !NEGATED.test(s.slice(0, m.index));
-    });
+export function falsePositiveWord(body: string): "yes" | "unclear" | null {
+  const t = body.trim();
+  const sentences = t.split(/(?<=[.!?;\n])/).map((x) => x.trim()).filter(Boolean);
+  const naming = sentences.filter((x) => new RegExp(FP_PHRASE.source, "i").test(x));
+  if (!naming.length) return null;
+  if (naming.some((x) => x.endsWith("?"))) return naming.every((x) => x.endsWith("?")) ? null : "unclear";
+  return FP_AGAINST.test(t.replace(FP_PHRASE, " ")) ? "unclear" : "yes";
 }
+
+/** Whether a comment plainly calls the incident a false positive (`falsePositiveWord`). */
+export const saysFalsePositive = (body: string): boolean => falsePositiveWord(body) === "yes";
 
 /** The host an attack aims at, from whatever Cliff wrote ("https://id.example.app/rpc/x" → "id.example.app"). */
 export function normTarget(t?: string): string {
@@ -395,11 +399,24 @@ async function noteFalsePositives(deps: SettleDeps, i: Incident, issue: Issue, m
     if (c.deletedAt || monitor.meta(`fp:${c.id}`)) continue;
     if (c.authorType !== "user" || c.authorUserId !== me || c.authorAgentId || notUsersWords(c.body)) continue;
     const words = displayText(c.body).trim();
-    if (!saysFalsePositive(words)) continue;
+    const word = falsePositiveWord(words);
+    if (!word) continue;
+    if (word === "unclear") {
+      // Failing closed shouldn't be silent: the task says it wasn't kept, once.
+      try {
+        await pc.addComment(issue.id, [`**Not noted for the monitor:** this comment mentions a false positive, but also says something that could deny or walk it back, so the monitor can't be sure. If it is one, say it plainly in a comment of its own ("False positive: …", with why), or add it in the Watch view.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+        monitor.setMeta(`fp:${c.id}`, iso);
+      } catch (err) {
+        log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't say on the task that a false positive was unclear");
+      }
+      continue;
+    }
     const flagged = clean(issue.title).replace(/^Attack:\s*/i, "").replace(/\s+/g, " ");
     const key = `fp-entry:${issue.id}`;
     const prior = monitor.meta(key);
-    const existing = prior ? monitor.entry(prior) : undefined;
+    // An entry the user retired since was their later decision: a new word starts a new entry, not the old one again.
+    const found = prior ? monitor.entry(prior) : undefined;
+    const existing = found?.status === "active" ? found : undefined;
     const said = `${when(c.createdAt, timezone)}: ${words}`;
     // The entry holds at most 4,000 characters: the newest words are the ones kept whole.
     const body = existing
