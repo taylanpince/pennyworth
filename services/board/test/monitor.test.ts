@@ -112,6 +112,16 @@ describe("the attack monitor's checks (D-107)", () => {
     expect(ctx.digest).toMatch(/### Attacks seen before[\s\S]*### Queries that found something/);
   });
 
+  it("always fits the user's known benign, however full the digest (D-113)", () => {
+    const m = store();
+    const b = m.write({ kind: "benign", title: "Not an attack: email-link sign-in", body: `Email-link sign-in is on; only sign-ups are off. ${"z".repeat(350)}` });
+    // Many small entries: the room they leave is too small for the benign one unless it goes first.
+    for (let i = 0; i < 600; i++) m.write({ kind: "signature", title: `Signature ${i}`, body: "y".repeat(20), severity: "critical" });
+    const ctx = m.context();
+    expect(ctx.omitted).toBeGreaterThan(0);
+    expect(ctx.digest).toContain(`**${b.id}** Not an attack: email-link sign-in`);
+  });
+
   it("ranks what matched often and recently above what never did", () => {
     const entry = (id: number, hits: number, lastHitAt: string | null) => ({ id: `K-${id}`, kind: "signature" as const, title: `S${id}`, body: "b", severity: null, status: "active" as const, source: "user", supersedes: null, why: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", hits, lastHitAt });
     const { text } = digest([entry(1, 0, null), entry(2, 30, "2026-12-17T11:00:00Z")], T0);

@@ -600,14 +600,15 @@ const KIND_TITLE: Record<KnowledgeKind, string> = {
 };
 
 /**
- * The knowledge every check gets, within DIGEST_BUDGET: entries ranked by severity, how often they
- * matched and how recently, each cut to a few lines with its id; `pennyworth notes <id>` has the rest.
+ * The knowledge every check gets, within DIGEST_BUDGET: known benign first, then entries ranked by
+ * severity, how often they matched and how recently, each cut to a few lines with its id; `pennyworth notes <id>` has the rest.
  * What doesn't fit is counted, so the agent knows to ask.
  */
 export function digest(entries: KnowledgeEntry[], now = Date.now(), budget = DIGEST_BUDGET): { text: string; included: number; omitted: number } {
   const score = (e: KnowledgeEntry) => {
     const ageDays = (now - Date.parse(e.lastHitAt ?? e.updatedAt)) / 86_400_000;
-    return (SEVERITY_WEIGHT[e.severity ?? ""] ?? 0) * 2 + Math.log2(1 + e.hits) + Math.max(0, 3 - ageDays / 10);
+    // Known benign is the user's word (D-113): it goes in before anything else, or the false positive comes back.
+    return (e.kind === "benign" ? 100 : 0) + (SEVERITY_WEIGHT[e.severity ?? ""] ?? 0) * 2 + Math.log2(1 + e.hits) + Math.max(0, 3 - ageDays / 10);
   };
   const ranked = [...entries].sort((a, b) => score(b) - score(a) || num(b.id) - num(a.id));
   const line = (e: KnowledgeEntry) => {
