@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-112) for why things are the way they are. This file covers how to work on the system and the traps already found.
+Guidance for coding agents working on **Pennyworth**, a personal executive assistant built on Paperclip. Read `README.md` for the user-facing overview, `docs/SPECS.md` for the original spec, and `docs/DECISIONS.md` (D-1 to D-113) for why things are the way they are. This file covers how to work on the system and the traps already found.
 
 ## System map
 
@@ -334,6 +334,7 @@ scripts/backup.sh --verify                         # restore the latest off-mach
 - **Grouping and quiet hours are code's too (D-108):** findings group into one incident by a shared IP or account (`campaignKeys`), never by ASN or user agent; in quiet hours (`quietHours`, `inQuietHours`) only an escalation rings, and what's held goes out as one morning summary built by code.
 - **The monitor is off unless set true** (`automation.monitor`, or Settings), even with the rest of the automation on: `automation("monitor")` needs an explicit true, so a board from before it can't start it.
 - **Probes are code's, and only ever raise a verdict (D-112).** `monitor.probes` are PromQL the runner runs through the Grafana proxy (`query_prometheus`, the read the jobs already have) before Cliff starts; the board decides a breach from the numbers (`breached`, `floorVerdict` in `services/board/src/monitor.ts`) and floors the verdict, the second look's included, at notable. Never let Cliff's text or a series label lower that floor, and keep a failed probe, or one that answers no series, a blind spot (`probeBlind`), never a pass.
+- **The user's "false positive" is theirs to give (D-113).** `noteFalsePositives` in `monitoralerts.ts` turns the user's own comment on an incident task into an active `benign` entry; keep the author check (`commentView`'s `me`: never an agent's, a CLI's or the runner's text) and never copy Cliff's evidence or findings into the entry: an attacker's words would become the user's.
 
 ### ClickHouse
 

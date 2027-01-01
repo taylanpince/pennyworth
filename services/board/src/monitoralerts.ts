@@ -4,7 +4,7 @@
 // phone shows. The plan is pure (plan()); settle() carries it out against Paperclip and the board.
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
-import { RUNNER_MARKER } from "./board.js";
+import { commentView, RUNNER_MARKER } from "./board.js";
 import { clean, probeBlind, type Check, type CheckRow, type Incident, type MonitorStore } from "./monitor.js";
 import type { Issue, Paperclip } from "./paperclip.js";
 import type { Store } from "./store.js";
@@ -24,6 +24,15 @@ export const MONITOR_MARKER = "<!-- pennyworth-monitor -->";
 
 const RANK: Record<string, number> = { info: 0, low: 1, high: 2, critical: 3 };
 const rank = (s: string | undefined) => RANK[s ?? ""] ?? 0;
+
+/**
+ * The user calling an incident a false positive in a comment on its task: "false positive" or "not an
+ * attack", said rather than asked. Their words become what the monitor knows (`noteFalsePositives`).
+ */
+export function saysFalsePositive(body: string): boolean {
+  const t = body.trim();
+  return /\b(false[ -]?positives?|not an attack)\b/i.test(t) && !t.endsWith("?");
+}
 
 /** The host an attack aims at, from whatever Cliff wrote ("https://id.example.app/rpc/x" → "id.example.app"). */
 export function normTarget(t?: string): string {
@@ -167,7 +176,7 @@ export function incidentDescription(check: CheckRow, f: Finding, fp: string, tz:
     check.summary ? `> ${check.summary}` : "",
     findingText(f),
     related.length ? `**The same campaign elsewhere** (shared IPs or accounts):\n\n${related.map(findingText).join("\n\n")}` : "",
-    "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over: what the crew found becomes something the monitor knows._",
+    "_Bring in Whit, Grace or Ada with an @-mention. The monitor posts updates here while it sees the attack, and says when it has been quiet for six hours. Close the task when it's over. If it isn't an attack, say so in a comment (\"false positive: …\", with why): the monitor keeps your words as known benign._",
     `<!-- source:monitor:${fp} -->`,
   ]
     .filter(Boolean)
@@ -276,6 +285,8 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   const issues = new Map<string, Issue>();
   for (const i of monitor.incidents()) {
     const issue = await pc.issue(i.issueId).catch(() => undefined);
+    // Before a closed task drops out: the user's "false positive" on it is read first.
+    if (issue) await noteFalsePositives(deps, i, issue, me, iso);
     if (!issue || ["done", "cancelled"].includes(issue.status)) {
       monitor.updateIncident(i.fingerprint, { closedAt: iso });
       continue;
@@ -355,6 +366,35 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
   }
   monitor.setMeta(`settled:${checkId}`, iso);
   return { alerts: monitor.unsentAlerts(checkId), opened, updated };
+}
+
+/**
+ * The user's own comments on an incident's task that call it a false positive become a `benign` entry,
+ * theirs and so active at once (`MonitorStore.write`), and the task says which. Only the user's words
+ * count: not an agent's, a CLI's or the runner's, and never Cliff's finding, which only names the task.
+ * Each comment once (`fp:<comment id>`).
+ */
+async function noteFalsePositives(deps: SettleDeps, i: Incident, issue: Issue, me: string, iso: string): Promise<void> {
+  const { pc, monitor, log, timezone } = deps;
+  const comments = await pc.comments(issue.id).catch(() => []);
+  for (const c of comments) {
+    if (c.deletedAt || monitor.meta(`fp:${c.id}`)) continue;
+    const v = commentView(c, me, []);
+    if (v.author.kind !== "me" || !saysFalsePositive(v.body)) continue;
+    monitor.setMeta(`fp:${c.id}`, iso);
+    const flagged = clean(issue.title).replace(/^Attack:\s*/i, "").replace(/\s+/g, " ");
+    try {
+      const e = monitor.write({
+        kind: "benign",
+        title: `Not an attack: ${flagged}`.slice(0, 100),
+        body: `${i.identifier} (${when(c.createdAt, timezone)}), flagged on ${i.target}, vectors ${i.vectors.join(", ") || "none"}. In the user's words:\n\n${v.body}`,
+      });
+      log.info({ issue: i.identifier, entry: e.id }, "monitor: the user's false positive noted");
+      await pc.addComment(issue.id, [`**Noted for the monitor** as ${e.id}, under Known benign, in your words. Every check reads it from now on; edit or retire it in the Watch view. An entry an earlier check learned that says otherwise is still there: retire it too if it's wrong.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+    } catch (err) {
+      log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't note the user's false positive");
+    }
+  }
 }
 
 /** Checks this recent are swept: a settle the runner gave up on, or an alert it never sent. */

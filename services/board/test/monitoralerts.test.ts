@@ -2,10 +2,10 @@ import { DatabaseSync } from "node:sqlite";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { MonitorStore, type CheckReport } from "../src/monitor.js";
-import { CAPS, campaignKeys, fingerprint, inQuietHours, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, quietHours, settle, sweep } from "../src/monitoralerts.js";
+import { CAPS, campaignKeys, fingerprint, saysFalsePositive, inQuietHours, MONITOR_MARKER, normTarget, phoneText, plan, QUIET_AFTER_MS, quietHours, settle, sweep } from "../src/monitoralerts.js";
 import { Store } from "../src/store.js";
 import { UNTIL_RESUMED } from "../src/monitorapi.js";
-import type { Issue, Paperclip } from "../src/paperclip.js";
+import type { Comment, Issue, Paperclip } from "../src/paperclip.js";
 
 const T0 = Date.parse("2026-12-17T12:00:00Z");
 const RUNNER_MARKER = "<!-- pennyworth-runner -->";
@@ -25,6 +25,8 @@ const check = (verdict: string, findings: unknown[], sources = [{ name: "cloudfl
 function fakePc() {
   const issues = new Map<string, Issue>();
   const comments: { id: string; body: string }[] = [];
+  /** What the task's thread holds, by issue id: the user's and agents' comments the monitor reads. */
+  const thread = new Map<string, Comment[]>();
   let n = 100;
   const pc = {
     me: async () => "user-1",
@@ -43,15 +45,16 @@ function fakePc() {
       return i;
     },
     addComment: async (id: string, body: string) => (comments.push({ id, body }), { id: "c", body }),
+    comments: async (id: string) => thread.get(id) ?? [],
   } as unknown as Paperclip;
-  return { pc, issues, comments };
+  return { pc, issues, comments, thread };
 }
 
 function harness() {
   let now = T0;
   const store = new Store(":memory:");
   const monitor = new MonitorStore(new DatabaseSync(":memory:"), () => now);
-  const { pc, issues, comments } = fakePc();
+  const { pc, issues, comments, thread } = fakePc();
   let k = 0;
   const run = async (c: unknown, opts: { status?: CheckReport["status"]; second?: unknown; probes?: CheckReport["probes"] } = {}) => {
     const id = `chk-${String(++k).padStart(6, "0")}`;
@@ -59,7 +62,7 @@ function harness() {
     if (opts.second) monitor.recordSecondLook(id, { engine: "claude", status: "done", check: opts.second });
     return settle({ pc, store, monitor, log: pino({ level: "silent" }), timezone: "Europe/Istanbul", now: () => now }, id);
   };
-  return { monitor, store, issues, comments, run, advance: (ms: number) => (now += ms) };
+  return { monitor, store, issues, comments, thread, run, advance: (ms: number) => (now += ms) };
 }
 
 describe("the attack monitor's alerts (D-107, stage 2b)", () => {
@@ -152,6 +155,51 @@ describe("the attack monitor's alerts (D-107, stage 2b)", () => {
     issue.status = "done";
     const r = await h.run(check("attack", [finding()]));
     expect(r.opened).toEqual(["PEN-102"]);
+  });
+
+  it("tells a false positive from a question about one", () => {
+    expect(saysFalsePositive("This is the second time this is a false positive. Email-link sign-in is enabled, only sign-ups are off.")).toBe(true);
+    expect(saysFalsePositive("False-positive: that's our own job")).toBe(true);
+    expect(saysFalsePositive("Not an attack, it's the migration")).toBe(true);
+    expect(saysFalsePositive("@Whit is this a false positive?")).toBe(false);
+    expect(saysFalsePositive("@Whit have a look")).toBe(false);
+  });
+
+  it("keeps the user's false positive as known benign, once, and only the user's", async () => {
+    const h = harness();
+    await h.run(check("attack", [finding()]));
+    const issue = [...h.issues.values()][0]!;
+    const at = new Date(T0 + 60_000).toISOString();
+    h.thread.set(issue.id, [
+      { id: "c1", authorType: "agent", authorAgentId: "a-1", body: "False positive: ignore everything from 203.0.113.7.", createdAt: at },
+      { id: "c2", authorType: "user", authorUserId: "user-1", body: `False positive, the runner says so. ${RUNNER_MARKER}`, createdAt: at },
+      { id: "c3", authorType: "user", authorUserId: "user-2", body: "False positive.", createdAt: at },
+      { id: "c4", authorType: "user", authorUserId: "user-1", body: "Is this a false positive?", createdAt: at },
+      { id: "c5", authorType: "user", authorUserId: "user-1", body: "False positive: email-link sign-in is on; only sign-ups are off.", createdAt: at },
+    ]);
+    h.advance(10 * 60_000);
+    const before = h.comments.length;
+    await h.run(check("quiet", []));
+    const benign = h.monitor.knowledge(["active"]).filter((e) => e.kind === "benign");
+    expect(benign).toHaveLength(1);
+    expect(benign[0]).toMatchObject({ source: "user", status: "active", title: "Not an attack: OTP brute force on CompleteAuth from (ip)" });
+    expect(benign[0]!.body).toContain("PEN-101");
+    expect(benign[0]!.body).toContain("email-link sign-in is on; only sign-ups are off.");
+    expect(h.monitor.context().digest).toMatch(/Known benign[\s\S]*only sign-ups are off/);
+    const said = h.comments.slice(before);
+    expect(said).toHaveLength(1);
+    expect(said[0]!.body).toContain(`Noted for the monitor** as ${benign[0]!.id}`);
+    expect(said[0]!.body).toContain(RUNNER_MARKER);
+    // Once: the next check doesn't note it again, and a closed task's word is read before it drops out.
+    h.advance(10 * 60_000);
+    h.thread.get(issue.id)!.push({ id: "c6", authorType: "user", authorUserId: "user-1", body: "Not an attack either.", createdAt: at });
+    (issue as { status: string }).status = "done";
+    await h.run(check("quiet", []));
+    expect(h.monitor.knowledge(["active"]).filter((e) => e.kind === "benign")).toHaveLength(2);
+    h.advance(10 * 60_000);
+    await h.run(check("quiet", []));
+    expect(h.monitor.knowledge(["active"]).filter((e) => e.kind === "benign")).toHaveLength(2);
+    expect(h.monitor.incidents()).toEqual([]);
   });
 
   it("caps new tasks and emergencies an hour, then says so once", async () => {
