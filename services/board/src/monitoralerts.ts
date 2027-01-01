@@ -4,8 +4,9 @@
 // phone shows. The plan is pure (plan()); settle() carries it out against Paperclip and the board.
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
-import { commentView, RUNNER_MARKER } from "./board.js";
+import { displayText, notUsersWords, RUNNER_MARKER } from "./board.js";
 import { clean, probeBlind, type Check, type CheckRow, type Incident, type MonitorStore } from "./monitor.js";
+import { secretIn } from "./memory.js";
 import type { Issue, Paperclip } from "./paperclip.js";
 import type { Store } from "./store.js";
 
@@ -26,12 +27,23 @@ const RANK: Record<string, number> = { info: 0, low: 1, high: 2, critical: 3 };
 const rank = (s: string | undefined) => RANK[s ?? ""] ?? 0;
 
 /**
- * The user calling an incident a false positive in a comment on its task: "false positive" or "not an
- * attack", said rather than asked. Their words become what the monitor knows (`noteFalsePositives`).
+ * The user calling an incident a false positive in a comment on its task: a sentence that says "false
+ * positive" or "not an attack", isn't a question, and has no negation before it ("not a false positive",
+ * "I don't think it's a false positive"). Anything unclear is no: this weakens detection on their word,
+ * so it has to be sure the word was said. Their words become what the monitor knows (`noteFalsePositives`).
  */
 export function saysFalsePositive(body: string): boolean {
-  const t = body.trim();
-  return /\b(false[ -]?positives?|not an attack)\b/i.test(t) && !t.endsWith("?");
+  const PHRASE = /\b(false[ -]?positives?|not an attack)\b/i;
+  const NEGATED = /\b(not|no|never|nor|hardly|doubt)\b|n[’']t\b/i;
+  return body
+    .split(/(?<=[.!?;\n])/)
+    .map((s) => s.trim())
+    .some((s) => {
+      const m = PHRASE.exec(s);
+      if (!m || s.endsWith("?")) return false;
+      // "not an attack" carries its own "not": only what comes before the phrase can negate it.
+      return !NEGATED.test(s.slice(0, m.index));
+    });
 }
 
 /** The host an attack aims at, from whatever Cliff wrote ("https://id.example.app/rpc/x" → "id.example.app"). */
@@ -369,30 +381,53 @@ export async function settle(deps: SettleDeps, checkId: string): Promise<{ alert
 }
 
 /**
- * The user's own comments on an incident's task that call it a false positive become a `benign` entry,
- * theirs and so active at once (`MonitorStore.write`), and the task says which. Only the user's words
- * count: not an agent's, a CLI's or the runner's, and never Cliff's finding, which only names the task.
- * Each comment once (`fp:<comment id>`).
+ * The user's own comments on an incident's task that call it a false positive become one `benign` entry
+ * for the incident, theirs and so active at once (`MonitorStore.write`); a later one adds to it. The task
+ * says which. Only the user's words count (D-91's check: the user's key, no agent, none of the markers of
+ * the runner, the supervisor or a CLI), and never Cliff's finding, which only names the task. A comment
+ * is done once its entry is written, or once the task says why it can't be (a credential in it); a
+ * failure before that is tried again at the next settle.
  */
 async function noteFalsePositives(deps: SettleDeps, i: Incident, issue: Issue, me: string, iso: string): Promise<void> {
   const { pc, monitor, log, timezone } = deps;
   const comments = await pc.comments(issue.id).catch(() => []);
   for (const c of comments) {
     if (c.deletedAt || monitor.meta(`fp:${c.id}`)) continue;
-    const v = commentView(c, me, []);
-    if (v.author.kind !== "me" || !saysFalsePositive(v.body)) continue;
-    monitor.setMeta(`fp:${c.id}`, iso);
+    if (c.authorType !== "user" || c.authorUserId !== me || c.authorAgentId || notUsersWords(c.body)) continue;
+    const words = displayText(c.body).trim();
+    if (!saysFalsePositive(words)) continue;
     const flagged = clean(issue.title).replace(/^Attack:\s*/i, "").replace(/\s+/g, " ");
+    const key = `fp-entry:${issue.id}`;
+    const prior = monitor.meta(key);
+    const existing = prior ? monitor.entry(prior) : undefined;
+    const said = `${when(c.createdAt, timezone)}: ${words}`;
+    // The entry holds at most 4,000 characters: the newest words are the ones kept whole.
+    const body = existing
+      ? `${existing.body.slice(0, Math.max(0, 3990 - said.length))}${existing.body.length + said.length > 3990 ? "…" : ""}\n\n${said}`.slice(-4000)
+      : `${i.identifier}, flagged on ${i.target}, vectors ${i.vectors.join(", ") || "none"}. In the user's words:\n\n${said}`;
+    // A credential-looking string won't go away on a retry: the task says so, once.
+    const secret = secretIn(words);
+    let note: string;
+    if (secret) {
+      note = `**Not noted for the monitor:** your comment looks like it contains ${secret}, and the monitor never keeps credentials. Add it in the Watch view without that part.`;
+    } else {
+      try {
+        const e = monitor.write({ ...(existing ? { id: existing.id } : {}), kind: "benign", title: existing?.title ?? `Not an attack: ${flagged}`.slice(0, 100), body });
+        monitor.setMeta(key, e.id);
+        // Done once the entry is written: a note that doesn't go isn't worth a second entry.
+        monitor.setMeta(`fp:${c.id}`, iso);
+        log.info({ issue: i.identifier, entry: e.id }, "monitor: the user's false positive noted");
+        note = `**Noted for the monitor** as ${e.id}, under Known benign, in your words. Every check reads it from now on; edit or retire it in the Watch view. An entry an earlier check learned that says otherwise is still there: retire it too if it's wrong.`;
+      } catch (err) {
+        log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't note the user's false positive; trying again next check");
+        continue;
+      }
+    }
     try {
-      const e = monitor.write({
-        kind: "benign",
-        title: `Not an attack: ${flagged}`.slice(0, 100),
-        body: `${i.identifier} (${when(c.createdAt, timezone)}), flagged on ${i.target}, vectors ${i.vectors.join(", ") || "none"}. In the user's words:\n\n${v.body}`,
-      });
-      log.info({ issue: i.identifier, entry: e.id }, "monitor: the user's false positive noted");
-      await pc.addComment(issue.id, [`**Noted for the monitor** as ${e.id}, under Known benign, in your words. Every check reads it from now on; edit or retire it in the Watch view. An entry an earlier check learned that says otherwise is still there: retire it too if it's wrong.`, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+      await pc.addComment(issue.id, [note, MONITOR_MARKER, RUNNER_MARKER].join("\n\n"));
+      monitor.setMeta(`fp:${c.id}`, iso);
     } catch (err) {
-      log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't note the user's false positive");
+      log.warn({ issue: i.identifier, err: String(err) }, "monitor: couldn't say on the task what became of the false positive");
     }
   }
 }
